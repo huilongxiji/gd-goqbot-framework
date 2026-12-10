@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>goqbot</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230E7C86'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='700' font-size='19' text-anchor='middle' fill='white'%3Eg%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="apple-touch-icon" href="/logo.png">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <main id="login" class="login" hidden>
     <form id="login-form" class="login-box">
-      <div class="login-brand"><span class="brand-mark" aria-hidden="true">g</span>goqbot</div>
+      <div class="login-brand">goqbot</div>
       <p class="muted">输入 WebUI 口令登录。口令在 goqbot 第一次启动时的日志里，也保存在 <code>plugin-data/webui/config.json</code>。</p>
       <label class="field">
         <span>口令</span>
@@ -25,7 +26,7 @@
 
   <main id="setpass" class="login" hidden>
     <form id="setpass-form" class="login-box" novalidate>
-      <div class="login-brand"><span class="brand-mark" aria-hidden="true">g</span>设置登录口令</div>
+      <div class="login-brand">设置登录口令</div>
       <p class="muted">现在用的是 goqbot 第一次启动时自动生成的口令。请设置一个你自己的口令，以后用它登录。</p>
       <label class="field">
         <span>新口令</span>

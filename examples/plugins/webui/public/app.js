@@ -1,7 +1,7 @@
 // 入口：登录、侧栏导航、路由、实时推送、重启等待
 import { h, $, icon, api, auth, toast, openStream, setUnauthorizedHandler, setMustChangeHandler, tokenRules, tokenProblem } from "./core.js";
 import { chatState, loadChats, onMessage, onChat, onChatRemoved, onChatRenamed, renderChatPage, selectChat, unreadOf } from "./chat.js";
-import { renderOverview, renderConnections, renderPlugins, renderLogs, renderConfig, renderUpdate, setRestartFlow } from "./admin.js";
+import { renderOverview, renderConnections, renderPlugins, renderLogs, renderConfig, renderAbout, setRestartFlow } from "./admin.js";
 
 const NAV = [
   { group: "聊天", items: [
@@ -14,7 +14,7 @@ const NAV = [
     { route: "plugins", label: "插件", icon: "plug" },
     { route: "logs", label: "日志", icon: "list" },
     { route: "config", label: "配置", icon: "sliders" },
-    { route: "update", label: "更新", icon: "download" },
+    { route: "about", label: "关于", icon: "info" },
   ] },
 ];
 
@@ -130,7 +130,7 @@ $("#login-form").addEventListener("submit", async (e) => {
 function buildRail() {
   const rail = $("#rail");
   rail.replaceChildren(
-    h("a", { class: "brand", href: "#/group", "aria-label": "goqbot 首页" }, h("span", { class: "brand-mark", "aria-hidden": "true" }, "g"), h("span", null, "goqbot")),
+    h("a", { class: "brand", href: "#/group", "aria-label": "goqbot 首页" }, h("span", null, "goqbot")),
     ...NAV.map((g) => h("div", { class: "nav-group", role: "group", "aria-label": g.group },
       g.items.map((it) => h("a", { class: "nav", href: "#/" + it.route, dataset: { route: it.route } },
         icon(it.icon), h("span", null, it.label), h("span", { class: "nav-badge", hidden: true }))))),
@@ -172,6 +172,8 @@ function setLive(ok) {
 function route() {
   const [, name = "group", ...rest] = location.hash.replace(/^#/, "").split("/");
   const key = rest.length ? decodeURIComponent(rest.join("/")) : "";
+  // 原来的「更新」页并进了「关于」页，旧地址跳到关于页的更新部分
+  if (name === "update") { location.replace("#/about/update"); return; }
   const known = NAV.flatMap((g) => g.items).some((it) => it.route === name);
   if (!known) { location.hash = "#/group"; return; }
   for (const a of document.querySelectorAll(".rail .nav[data-route]")) {
@@ -192,7 +194,7 @@ function route() {
     plugins: () => renderPlugins(view, selfName),
     logs: () => renderLogs(view),
     config: () => renderConfig(view),
-    update: () => renderUpdate(view),
+    about: () => renderAbout(view, key),
   }[name];
   stopPage = render() ?? (() => {});
 }

@@ -1,4 +1,4 @@
-// 管理页面：概览、连接、插件、日志、配置文件、更新
+// 管理页面：概览、连接、插件、日志、配置文件、关于（含更新）
 import { h, $, fill, icon, api, auth, toast, openDialog, confirmDialog, duration, bytes, tokenProblem } from "./core.js";
 
 /** 由 app.js 注入：重启 goqbot 并等它回来 */
@@ -976,21 +976,88 @@ export function renderConfig(root) {
   return stopGrants;
 }
 
-// ================= 更新 =================
+// ================= 关于（含一键更新） =================
 
-export function renderUpdate(root) {
+const PROJECT = {
+  repo: "https://github.com/huilongxiji/gd-goqbot-framework",
+  docs: "https://huilongxiji.github.io/gd-goqbot-docs/",
+  releases: "https://github.com/huilongxiji/gd-goqbot-framework/releases",
+  issues: "https://github.com/huilongxiji/gd-goqbot-framework/issues",
+  author: { name: "辉龙曦继", login: "huilongxiji", url: "https://github.com/huilongxiji" },
+  related: [
+    { name: "gd-goqbot-docs", url: "https://github.com/huilongxiji/gd-goqbot-docs", desc: "goqbot 使用文档的源码" },
+    { name: "MaiBot-GoqBot-Adapter", url: "https://github.com/huilongxiji/MaiBot-GoqBot-Adapter", desc: "让 MaiBot 接入 goqbot 的插件" },
+  ],
+  deps: ["gorilla/websocket", "etcd-io/bbolt", "tidwall/gjson", "go-yaml/yaml", "go-resty/resty", "golang.org/x/oauth2"],
+};
+
+/** 在新标签页打开的外部链接 */
+function extLink(href, text, cls = "btn small") {
+  return h("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text);
+}
+
+/** go1.26.10 → Go 1.26.10；v26.13.1 → Node 26.13.1；没有时返回空字符串 */
+const goLabel = (v) => (v ? v.replace(/^go/, "Go ") : "");
+const nodeLabel = (v) => (v ? "Node " + v.replace(/^v/, "") : "");
+
+/** 技术栈：版本号来自正在运行的 goqbot 和 Node */
+function stackList(r) {
+  const goVer = goLabel(r.go_version) || "Go";
+  const node = nodeLabel(r.node_version) || "Node";
+  const rows = [
+    ["主程序", `${goVer}，单个可执行文件，Windows / Linux / macOS 的 x64 和 ARM64 都能运行`],
+    ["QQ 接入", "QQ 开放平台官方接口（WebSocket），SDK 内化自 tencent-connect/botgo"],
+    ["框架接入", "OneBot V11，正向 / 反向 WebSocket"],
+    ["数据存储", "bbolt 保存用户、群和消息的 ID 对照表，重启后不丢"],
+    ["插件", `goqbot-plugin/2 协议（JSON-RPC 2.0）；JS / TS 插件由 ${node} 直接运行，不用编译`],
+    ["WebUI", "原生 JavaScript 页面，后端是 TypeScript 写的 goqbot 插件，不依赖前端框架"],
+  ];
+  return [
+    h("dl", { class: "about-stack" }, rows.map(([k, v]) => [h("dt", null, k), h("dd", null, v)])),
+    h("div", { class: "about-deps" }, h("span", { class: "muted" }, "主要依赖"), PROJECT.deps.map((d) => h("span", { class: "chip" }, d))),
+  ];
+}
+
+export function renderAbout(root, focus = "") {
+  const versionPill = h("span", { class: "pill muted" }, "正在读取版本");
+  let updatePill = h("span", { hidden: true });
+  const stack = h("div", { class: "about-stack-wrap" }, h("p", { class: "muted" }, "正在读取…"));
   const current = h("dl", { class: "facts" });
-  const latest = h("div", { class: "release" }, h("p", { class: "muted" }, "点「检查更新」查询 GitHub 上的最新版本。"));
+  const latest = h("div", { class: "release" }, h("p", { class: "muted" }, "正在检查更新…"));
+  const recheckBtn = h("button", { class: "btn small", type: "button", onclick: () => check(true) }, "重新检查");
   const proxyInput = h("input", { type: "url", placeholder: "例如 https://ghfast.top/，不填则直连 GitHub", spellcheck: "false" });
   const fileName = h("span", { class: "muted file-name" }, "还没有选择文件");
   const fileInput = h("input", { type: "file", class: "visually-hidden", accept: ".zip,.exe,application/zip,application/octet-stream",
     onchange: () => { fileName.textContent = fileInput.files?.[0] ? `${fileInput.files[0].name}（${bytes(fileInput.files[0].size)}）` : "还没有选择文件"; } });
-  const checkBtn = h("button", { class: "btn primary", type: "button", onclick: check }, "检查更新");
-  fill(root, page("更新 goqbot", "goqbot 程序和 WebUI 会一起更新，完成后自动重启，配置和数据都会保留。",
-    h("section", { class: "panel" }, h("h2", null, "当前版本"), current),
+  const updatePanel = h("section", { class: "panel", id: "about-update" },
+    h("div", { class: "panel-bar" }, h("h2", null, "一键更新"), recheckBtn),
+    h("p", { class: "muted" }, "goqbot 程序和 WebUI 会一起更新，完成后自动重启，配置和数据都会保留。"),
+    current,
+    latest);
+  const toUpdate = () => updatePanel.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+
+  fill(root, page("关于", null,
+    h("section", { class: "panel about-hero" },
+      h("div", { class: "about-intro" },
+        h("h2", null, "goqbot"),
+        h("p", null, "把 QQ 官方机器人接进 OneBot V11 生态的协议端。一个 goqbot 可以同时服务 NoneBot2、AstrBot、MaiBot 等多个框架。"),
+        h("div", { class: "about-pills" }, versionPill, updatePill, h("span", { class: "pill muted" }, "AGPL-3.0 开源"))),
+      h("div", { class: "about-links" },
+        extLink(PROJECT.repo, "GitHub 仓库", "btn small primary"),
+        extLink(PROJECT.docs, "使用文档"),
+        extLink(PROJECT.releases, "所有版本"),
+        extLink(PROJECT.issues, "问题反馈"))),
     h("section", { class: "panel" },
-      h("div", { class: "panel-bar" }, h("h2", null, "在线更新"), checkBtn),
-      latest),
+      h("h2", null, "作者"),
+      h("div", { class: "about-author" },
+        h("span", { class: "about-avatar", "aria-hidden": "true" }, PROJECT.author.name.slice(0, 1)),
+        h("div", null,
+          h("p", null, h("b", null, PROJECT.author.name), extLink(PROJECT.author.url, "@" + PROJECT.author.login, "about-handle")),
+          h("p", { class: "muted" }, "goqbot 是作者自用并长期维护的项目，开源出来供学习与交流。"))),
+      h("p", { class: "about-sub" }, "相关项目"),
+      h("ul", { class: "rows" }, PROJECT.related.map((p) => h("li", null, extLink(p.url, p.name, "about-related"), h("span", { class: "muted" }, p.desc))))),
+    h("section", { class: "panel" }, h("h2", null, "技术栈"), stack),
+    updatePanel,
     h("section", { class: "panel" },
       h("h2", null, "手动上传"),
       h("p", { class: "muted" }, "选择从发布页下载的压缩包（.zip），会连 WebUI 一起更新；也可以只选解压出来的 goqbot 程序，这样只更新程序。"),
@@ -1000,48 +1067,63 @@ export function renderUpdate(root) {
         h("button", { class: "btn", type: "button", onclick: upload }, "上传并更新"))),
     h("section", { class: "panel" },
       h("h2", null, "下载代理"),
-      h("p", { class: "muted" }, "国内连 GitHub 慢时可以填一个加速地址，下载更新时会加在 GitHub 链接前面。"),
+      h("p", { class: "muted" }, "国内连 GitHub 慢时可以填一个加速地址，检查和下载更新时会加在 GitHub 链接前面。"),
       h("div", { class: "inline" }, proxyInput, h("button", { class: "btn", type: "button", onclick: saveProxy }, "保存")))));
+
+  if (focus === "update") requestAnimationFrame(toUpdate);
 
   (async () => {
     try {
-      const r = await api("GET", "/api/update");
-      fill(current, fact("版本", r.current), fact("平台", r.platform));
+      const r = await api("GET", "/api/about");
+      fill(versionPill, "版本 " + r.current);
+      fill(current, fact("当前版本", r.current), fact("平台", r.platform), fact("运行环境", [goLabel(r.go_version), nodeLabel(r.node_version)].filter(Boolean).join("，") || "未知"));
+      fill(stack, stackList(r));
       proxyInput.value = r.github_proxy;
     } catch (e) {
+      fill(versionPill, "读取版本失败");
+      fill(stack, errorBox(e));
       fill(current, errorBox(e));
     }
   })();
+  check(false);
 
-  async function check() {
-    checkBtn.disabled = true;
+  async function check(force) {
+    recheckBtn.disabled = true;
     fill(latest, h("p", { class: "muted" }, "正在查询 GitHub…"));
     try {
-      const r = await api("GET", "/api/update/check");
-      fill(latest, 
+      const r = await api("GET", "/api/update/check" + (force ? "?force=1" : ""));
+      // 顶部的版本标签旁边也提示有没有新版本
+      const fresh = h(r.has_update ? "button" : "span", r.has_update
+        ? { class: "pill ok pill-button", type: "button", onclick: toUpdate }
+        : { class: "pill muted" }, r.has_update ? `有新版本 ${r.latest}` : "已是最新版本");
+      updatePill.replaceWith(fresh);
+      updatePill = fresh;
+      fill(latest,
         h("p", null, r.has_update ? pill("ok", `有新版本 ${r.latest}`) : pill("muted", `已经是最新版本（${r.current}）`),
           " ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, "查看发布页")),
         r.notes ? h("pre", { class: "notes" }, r.notes) : null,
         r.has_update && r.asset ? h("div", { class: "form-actions" },
           h("span", { class: "muted" }, `${r.asset.name}（${bytes(r.asset.size)}）${r.asset.webui ? "" : "，只有程序，WebUI 不会更新"}`),
           h("span", { class: "spacer" }),
-          h("button", { class: "btn primary", type: "button", onclick: install }, `更新到 ${r.latest}`)) : null,
+          h("button", { class: "btn primary", type: "button", onclick: install }, `一键更新到 ${r.latest}`)) : null,
         r.has_update && !r.asset ? h("p", { class: "warn" }, "这个版本没有当前平台的安装包，请到发布页手动下载。") : null);
     } catch (e) {
       fill(latest, errorBox(e));
     } finally {
-      checkBtn.disabled = false;
+      recheckBtn.disabled = false;
     }
   }
 
   async function install() {
     if (!(await confirmDialog("更新 goqbot", "会下载新版本，替换 goqbot 程序和 WebUI 后重启。重启期间机器人会短暂离线。", "开始更新"))) return;
+    recheckBtn.disabled = true;
     fill(latest, h("p", { class: "muted" }, "正在下载和校验，请不要关闭页面…"));
     try {
       const r = await api("POST", "/api/update/install");
       toast(`已更新到 ${r.to}${r.webui ? "（含 WebUI）" : ""}，正在重启`);
       restartFlow(true);
     } catch (e) {
+      recheckBtn.disabled = false;
       fill(latest, errorBox(e));
     }
   }
@@ -1063,6 +1145,7 @@ export function renderUpdate(root) {
     try {
       await api("PUT", "/api/update/proxy", { github_proxy: proxyInput.value });
       toast(proxyInput.value.trim() ? "下载代理已保存" : "已改为直连 GitHub");
+      check(true);
     } catch (e) {
       toast(e.message, "error");
     }

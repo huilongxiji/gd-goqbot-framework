@@ -6,7 +6,8 @@ import { copyFile, mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/
 import { dirname, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
-const REPO = "huilongxiji/gd-goqbot-framework";
+/** goqbot 的 GitHub 仓库（owner/name），检查更新和「关于」页都用它 */
+export const REPO = "huilongxiji/gd-goqbot-framework";
 
 export interface ReleaseInfo {
   current: string;

@@ -121,6 +121,7 @@ func (s *Service) Info() map[string]any {
 		"pid":            os.Getpid(),
 		"uptime_seconds": int64(time.Since(s.start).Seconds()),
 		"platform":       runtime.GOOS + "-" + runtime.GOARCH,
+		"go_version":     runtime.Version(), // 编译 goqbot 用的 Go 版本，如 go1.26.10
 	}
 	if s.opts.SelfID != nil {
 		info["self_id"] = s.opts.SelfID()

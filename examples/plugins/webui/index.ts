@@ -13,7 +13,11 @@ import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
 import type { Context, GoqbotError, OneBotEvent, Plugin } from "../goqbot.js";
 import { ChatStore, idOf, type ChatType } from "./lib/chat.ts";
-import { applyWebUI, checkRelease, download, stage } from "./lib/update.ts";
+import { REPO, applyWebUI, checkRelease, download, stage, type ReleaseInfo } from "./lib/update.ts";
+
+/** 检查更新的结果缓存 5 分钟：「关于」页每次打开都会检查，避免频繁请求 GitHub 被限流 */
+const RELEASE_CACHE_MS = 5 * 60_000;
+let releaseCache: { key: string; at: number; data: ReleaseInfo } | null = null;
 import { MediaCache } from "./lib/media.ts";
 
 /** WebUI 自己的设置，保存在 plugin-data/webui/config.json（监听地址和端口在 config.yml 的 webui 里） */
@@ -877,6 +881,18 @@ async function handleApi(ctx: Context, req: IncomingMessage, res: ServerResponse
       const info = await call<{ version: string; platform: string }>(ctx, "host.info");
       return send(res, 200, { current: info.version, platform: info.platform, github_proxy: settings.github_proxy });
     }
+    case "GET /api/about": {
+      // 「关于」页：版本、平台、Go / Node 版本、仓库和下载代理
+      const info = await call<{ version: string; platform: string; go_version?: string }>(ctx, "host.info");
+      return send(res, 200, {
+        current: info.version,
+        platform: info.platform,
+        go_version: info.go_version ?? "",
+        node_version: process.version,
+        repo: REPO,
+        github_proxy: settings.github_proxy,
+      });
+    }
     case "PUT /api/update/proxy": {
       const body = await readJSON(req);
       const proxy = String(body.github_proxy ?? "").trim();
@@ -889,8 +905,14 @@ async function handleApi(ctx: Context, req: IncomingMessage, res: ServerResponse
     }
     case "GET /api/update/check": {
       const info = await call<{ version: string; platform: string }>(ctx, "host.info");
+      const key = `${info.version} ${info.platform} ${settings.github_proxy}`;
+      if (q.get("force") !== "1" && releaseCache?.key === key && Date.now() - releaseCache.at < RELEASE_CACHE_MS) {
+        return send(res, 200, releaseCache.data);
+      }
       try {
-        return send(res, 200, await checkRelease(info.version, info.platform, settings.github_proxy, process.env.GOQBOT_WEBUI_GITHUB_API));
+        const data = await checkRelease(info.version, info.platform, settings.github_proxy, process.env.GOQBOT_WEBUI_GITHUB_API);
+        releaseCache = { key, at: Date.now(), data };
+        return send(res, 200, data);
       } catch (e) {
         throw new HttpError(502, (e as Error).message);
       }
