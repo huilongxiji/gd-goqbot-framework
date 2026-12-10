@@ -190,7 +190,11 @@ func (s *sender) uploadGroupMediaChunked(ctx context.Context, groupOpenID string
 	}, s.api.PutUploadPart); err != nil {
 		return nil, err
 	}
-	resp, err := s.api.PostGroupFileByUploadID(ctx, groupOpenID, prep.UploadID)
+	resp, err := s.api.PostGroupFileByUploadID(ctx, groupOpenID, &dto.RichMediaByUploadIDReq{
+		UploadID: prep.UploadID,
+		FileType: fileType,
+		FileName: fileName,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +413,11 @@ func (s *sender) uploadC2CMediaChunked(ctx context.Context, userOpenID string, f
 	}, s.api.PutUploadPart); err != nil {
 		return nil, err
 	}
-	resp, err := s.api.PostC2CFileByUploadID(ctx, userOpenID, prep.UploadID)
+	resp, err := s.api.PostC2CFileByUploadID(ctx, userOpenID, &dto.RichMediaByUploadIDReq{
+		UploadID: prep.UploadID,
+		FileType: fileType,
+		FileName: fileName,
+	})
 	if err != nil {
 		return nil, err
 	}

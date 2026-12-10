@@ -261,12 +261,12 @@ func (o *openAPI) PostC2CUploadPartFinish(ctx context.Context, userID string, re
 }
 
 // PostGroupFileByUploadID 群分片全部完成后，用 upload_id 换取 file_info
-func (o *openAPI) PostGroupFileByUploadID(ctx context.Context, groupID, uploadID string,
+func (o *openAPI) PostGroupFileByUploadID(ctx context.Context, groupID string, req *dto.RichMediaByUploadIDReq,
 	opt ...options.Option) (*dto.Message, error) {
 	reqCMD := o.request(ctx).
 		SetResult(dto.Message{}).
 		SetPathParam("group_id", groupID).
-		SetBody(&dto.RichMediaByUploadIDReq{UploadID: uploadID})
+		SetBody(req)
 	resp, err := baseRequest(ctx, reqCMD, http.MethodPost, o.getURL(groupRichMediaURI), opt...)
 	if err != nil {
 		return nil, err
@@ -275,12 +275,12 @@ func (o *openAPI) PostGroupFileByUploadID(ctx context.Context, groupID, uploadID
 }
 
 // PostC2CFileByUploadID 单聊分片全部完成后，用 upload_id 换取 file_info
-func (o *openAPI) PostC2CFileByUploadID(ctx context.Context, userID, uploadID string,
+func (o *openAPI) PostC2CFileByUploadID(ctx context.Context, userID string, req *dto.RichMediaByUploadIDReq,
 	opt ...options.Option) (*dto.Message, error) {
 	reqCMD := o.request(ctx).
 		SetResult(dto.Message{}).
 		SetPathParam("user_id", userID).
-		SetBody(&dto.RichMediaByUploadIDReq{UploadID: uploadID})
+		SetBody(req)
 	resp, err := baseRequest(ctx, reqCMD, http.MethodPost, o.getURL(c2cRichMediaURI), opt...)
 	if err != nil {
 		return nil, err

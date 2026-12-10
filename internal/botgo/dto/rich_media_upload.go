@@ -34,12 +34,12 @@ func (f *FlexInt64) UnmarshalJSON(b []byte) error {
 
 // RichMediaPrepareReq 分片上传-准备请求
 type RichMediaPrepareReq struct {
-	FileType uint64 `json:"file_type"` // 1图片 2视频 3语音 4文件
-	FileName string `json:"file_name"` // 文件名（含扩展名），file_type=4 必填
-	FileSize int64  `json:"file_size"` // 文件总字节数
-	MD5      string `json:"md5"`       // 全文件 md5（hex）
-	SHA1     string `json:"sha1"`      // 全文件 sha1（hex）
-	MD510M   string `json:"md5_10m"`   // 前 10MB 的 md5（hex）
+	FileType uint64 `json:"file_type"`        // 1图片 2视频 3语音 4文件
+	FileName string `json:"file_name"`        // 文件名（含扩展名），file_type=4 必填
+	FileSize int64  `json:"file_size,string"` // 文件总字节数（官方要求字符串）
+	MD5      string `json:"md5"`              // 全文件 md5（hex）
+	SHA1     string `json:"sha1"`             // 全文件 sha1（hex）
+	MD510M   string `json:"md5_10m"`          // 前 10MB 的 md5（hex）
 }
 
 // UploadPartItem 单个分片的上传目标
@@ -67,11 +67,14 @@ type RichMediaPrepareResp struct {
 type RichMediaPartFinishReq struct {
 	UploadID  string `json:"upload_id"`
 	PartIndex int    `json:"part_index"`
-	BlockSize int64  `json:"block_size"` // 该片实际字节数
-	MD5       string `json:"md5"`        // 该片 md5（hex）
+	BlockSize int64  `json:"block_size,string"` // 该片实际字节数（官方要求字符串）
+	MD5       string `json:"md5"`               // 该片 md5（hex）
 }
 
-// RichMediaByUploadIDReq 分片全部完成后，用 upload_id 换取 file_info
+// RichMediaByUploadIDReq 分片全部完成后，用 upload_id 换取 file_info。
+// 官方文档：分片上传时 file_name 必填；file_type 与 prepare 时一致。
 type RichMediaByUploadIDReq struct {
 	UploadID string `json:"upload_id"`
+	FileType uint64 `json:"file_type,omitempty"` // 1图片 2视频 3语音 4文件
+	FileName string `json:"file_name,omitempty"` // 文件名（含扩展名）
 }

@@ -183,10 +183,10 @@ type MessageAPI interface {
 	PostC2CUploadPartFinish(ctx context.Context, userID string, req *dto.RichMediaPartFinishReq, opt ...options.Option) error
 
 	// PostGroupFileByUploadID 群分片上传完成后用 upload_id 换 file_info
-	PostGroupFileByUploadID(ctx context.Context, groupID, uploadID string, opt ...options.Option) (*dto.Message, error)
+	PostGroupFileByUploadID(ctx context.Context, groupID string, req *dto.RichMediaByUploadIDReq, opt ...options.Option) (*dto.Message, error)
 
 	// PostC2CFileByUploadID 单聊分片上传完成后用 upload_id 换 file_info
-	PostC2CFileByUploadID(ctx context.Context, userID, uploadID string, opt ...options.Option) (*dto.Message, error)
+	PostC2CFileByUploadID(ctx context.Context, userID string, req *dto.RichMediaByUploadIDReq, opt ...options.Option) (*dto.Message, error)
 
 	// PutUploadPart 将分片二进制 PUT 到预签名地址
 	PutUploadPart(ctx context.Context, presignedURL string, data []byte) error
