@@ -4,6 +4,7 @@ package dto
 // 及群主动消息推送开关(GROUP_MSG_REJECT/GROUP_MSG_RECEIVE)事件，payload.d 同形
 type GroupRobotEvent struct {
 	ID             string      `json:"id"`               // 事件 id（部分事件在 d 内携带）
+	EventID        string      `json:"-"`                // 外层 payload 的 id，被动回复用 event_id（事件分发时注入，非来自 d）
 	GroupOpenID    string      `json:"group_openid"`     // 群 openid
 	OpMemberOpenID string      `json:"op_member_openid"` // 操作者 openid
 	Timestamp      interface{} `json:"timestamp"`        // 时间戳，可能是 string 或 number
@@ -22,6 +23,7 @@ type GroupMemberEvent struct {
 type C2CManageData struct {
 	OpenID    string `json:"openid"`    // 用户 openid
 	Timestamp uint64 `json:"timestamp"` // 操作时间戳
+	EventID   string `json:"-"`         // 外层 payload 的 id，被动回复用 event_id（事件分发时注入）
 }
 
 // GroupJoinRequestEvent 用户申请加群(GROUP_JOIN_REQUEST)事件

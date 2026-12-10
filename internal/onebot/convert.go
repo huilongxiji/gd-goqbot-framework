@@ -1092,6 +1092,8 @@ func (c *Converter) GroupAddRobot(data *dto.WSGroupRobotData) {
 	if data == nil {
 		return
 	}
+	// 官方允许用 GROUP_ADD_ROBOT 的外层事件 id 作被动 event_id 回复（如进群欢迎语）
+	c.ids.StoreLazyGroupEvent(data.GroupOpenID, data.OpMemberOpenID, data.EventID)
 	c.pushNotice(map[string]any{
 		"post_type":       "notice",
 		"notice_type":     "group_increase",
@@ -1200,6 +1202,8 @@ func (c *Converter) GroupMsgReceive(data *dto.WSGroupRobotData) {
 	if data == nil {
 		return
 	}
+	// 官方允许用 GROUP_MSG_RECEIVE 的外层事件 id 作被动 event_id 回复
+	c.ids.StoreLazyGroupEvent(data.GroupOpenID, data.OpMemberOpenID, data.EventID)
 	opID := c.ids.ID(data.OpMemberOpenID)
 	c.pushNotice(map[string]any{
 		"post_type":       "notice",
@@ -1269,6 +1273,8 @@ func (c *Converter) FriendAdd(data *dto.WSC2CFriendData) {
 	if data == nil {
 		return
 	}
+	// 官方允许用 FRIEND_ADD 的外层事件 id 作被动 event_id 回复（如加好友欢迎语）
+	c.ids.StoreLazyC2CEvent(data.OpenID, data.EventID)
 	c.pushNotice(map[string]any{
 		"post_type":   "notice",
 		"notice_type": "friend_add",
@@ -1276,6 +1282,8 @@ func (c *Converter) FriendAdd(data *dto.WSC2CFriendData) {
 		"self_id":     c.selfID(),
 		"user_id":     c.ids.ID(data.OpenID),
 		"user_openid": data.OpenID,
+		"scene":       int64(data.Scene),
+		"scene_param": data.SceneParam,
 	})
 }
 
@@ -1438,6 +1446,8 @@ func (c *Converter) C2CMsgReceive(data *dto.WSC2CManageData) {
 	}
 	ts := tsToUnix(data.Timestamp)
 	c.ids.PutC2CMsgState(data.OpenID, true, ts)
+	// 官方允许用 C2C_MSG_RECEIVE 的外层事件 id 作被动 event_id 回复
+	c.ids.StoreLazyC2CEvent(data.OpenID, data.EventID)
 	c.pushNotice(map[string]any{
 		"post_type":   "notice",
 		"notice_type": "c2c_msg_receive",

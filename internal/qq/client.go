@@ -381,6 +381,9 @@ func (c *Client) registerHandlers() dto.Intent {
 		case "C2CFriendEventHandler":
 			handlers = append(handlers, event.C2CFriendEventHandler(
 				func(p *dto.WSPayload, data *dto.WSC2CFriendData) error {
+					if p != nil {
+						data.EventID = p.EventID // FRIEND_ADD 的外层 id 可作被动 event_id
+					}
 					if p != nil && p.Type == dto.EventC2CFriendAdd {
 						c.conv.FriendAdd(data)
 					} else {
@@ -390,7 +393,10 @@ func (c *Client) registerHandlers() dto.Intent {
 				}))
 		case "GroupAddRobotEventHandler":
 			handlers = append(handlers, event.GroupAddRobotEventHandler(
-				func(_ *dto.WSPayload, data *dto.WSGroupRobotData) error {
+				func(p *dto.WSPayload, data *dto.WSGroupRobotData) error {
+					if p != nil {
+						data.EventID = p.EventID // GROUP_ADD_ROBOT 的外层 id 可作被动 event_id
+					}
 					c.conv.GroupAddRobot(data)
 					return nil
 				}))
@@ -408,7 +414,10 @@ func (c *Client) registerHandlers() dto.Intent {
 				}))
 		case "GroupMsgReceiveEventHandler":
 			handlers = append(handlers, event.GroupMsgReceiveEventHandler(
-				func(_ *dto.WSPayload, data *dto.WSGroupRobotData) error {
+				func(p *dto.WSPayload, data *dto.WSGroupRobotData) error {
+					if p != nil {
+						data.EventID = p.EventID // GROUP_MSG_RECEIVE 的外层 id 可作被动 event_id
+					}
 					c.conv.GroupMsgReceive(data)
 					return nil
 				}))
@@ -439,7 +448,10 @@ func (c *Client) registerHandlers() dto.Intent {
 				}))
 		case "C2CMsgReceiveEventHandler":
 			handlers = append(handlers, event.C2CMsgReceiveEventHandler(
-				func(_ *dto.WSPayload, data *dto.WSC2CManageData) error {
+				func(p *dto.WSPayload, data *dto.WSC2CManageData) error {
+					if p != nil {
+						data.EventID = p.EventID // C2C_MSG_RECEIVE 的外层 id 可作被动 event_id
+					}
 					c.conv.C2CMsgReceive(data)
 					return nil
 				}))
