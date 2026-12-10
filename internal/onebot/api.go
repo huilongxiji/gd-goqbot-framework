@@ -961,18 +961,28 @@ func (c *Caller) setGroupBan(params gjson.Result) map[string]any {
 	if fail != nil {
 		return fail
 	}
-	uid := params.Get("user_id").Int()
-	if uid == 0 {
-		return failed(1400, "缺少 user_id")
+	// 单人：顶层 user_id / user_openid + duration [+ op]；批量：members=[{user_id|user_openid, duration, op}, ...]
+	items := []gjson.Result{params}
+	if m := params.Get("members"); m.IsArray() {
+		items = m.Array()
 	}
-	memberOpenID, okOID := c.ids.OpenID(uid)
-	if !okOID || memberOpenID == "" {
-		return failed(1404, "未知 user_id 或未收到过该用户消息")
+	if len(items) == 0 {
+		return failed(1400, "members 为空")
 	}
-	duration := params.Get("duration").Int() // 秒；0=解除
-	op := onebotMuteOp("add", memberOpenID, duration)
-	if duration <= 0 {
-		op = onebotMuteOp("del", memberOpenID, 0)
+	if len(items) > groupMuteBatchLimit {
+		return failed(1400, fmt.Sprintf("单次最多设置 %d 人", groupMuteBatchLimit))
+	}
+	ops := make([]MuteOp, 0, len(items))
+	for i, it := range items {
+		op, fail := c.parseMuteItem(it)
+		if fail != nil {
+			if len(items) > 1 {
+				fail["message"] = fmt.Sprintf("members[%d]: %v", i, fail["message"])
+				fail["wording"] = fail["message"]
+			}
+			return fail
+		}
+		ops = append(ops, op)
 	}
 	sender := c.getSender()
 	if sender == nil {
@@ -980,10 +990,50 @@ func (c *Caller) setGroupBan(params gjson.Result) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := sender.SetGroupMute(ctx, groupOpenID, []MuteOp{op}); err != nil {
+	if err := sender.SetGroupMute(ctx, groupOpenID, ops); err != nil {
 		return failed(1500, err.Error())
 	}
 	return ok(map[string]any{})
+}
+
+// groupMuteBatchLimit 官方设置群成员禁言接口单次最多操作的成员数
+const groupMuteBatchLimit = 10
+
+// parseMuteItem 解析一条禁言操作：成员取 user_openid（优先）或 user_id；
+// op 可选 add / update / del，缺省时 duration>0 为 add、否则为 del；add/update 需 duration>0（秒）
+func (c *Caller) parseMuteItem(it gjson.Result) (MuteOp, map[string]any) {
+	memberOpenID := strings.TrimSpace(it.Get("user_openid").String())
+	if memberOpenID == "" {
+		memberOpenID = strings.TrimSpace(it.Get("member_openid").String())
+	}
+	if memberOpenID == "" {
+		uid := it.Get("user_id").Int()
+		if uid == 0 {
+			return MuteOp{}, failed(1400, "缺少 user_id 或 user_openid")
+		}
+		oid, found := c.ids.OpenID(uid)
+		if !found || oid == "" {
+			return MuteOp{}, failed(1404, "未知 user_id 或未收到过该用户消息")
+		}
+		memberOpenID = oid
+	}
+	duration := it.Get("duration").Int() // 秒；0=解除
+	op := strings.ToLower(strings.TrimSpace(it.Get("op").String()))
+	switch op {
+	case "":
+		op = "add"
+		if duration <= 0 {
+			op = "del"
+		}
+	case "add", "update":
+		if duration <= 0 {
+			return MuteOp{}, failed(1400, "op="+op+" 时 duration 必须大于 0（秒）")
+		}
+	case "del":
+	default:
+		return MuteOp{}, failed(1400, "op 只能是 add / update / del")
+	}
+	return onebotMuteOp(op, memberOpenID, duration), nil
 }
 
 // onebotMuteOp 构造禁言操作
@@ -1572,6 +1622,9 @@ func partSummary(out *OutMessage) string {
 			parts = append(parts, fmt.Sprintf("card(%q)", clip(p.Card.Content.Title, 30)))
 		}
 	}
+	if out.Keyboard != nil {
+		parts = append(parts, "keyboard")
+	}
 	return strings.Join(parts, ", ")
 }
 
@@ -2105,6 +2158,16 @@ func (c *Caller) parseMessage(msg gjson.Result, private bool) *OutMessage {
 				flushText()
 				out.Parts = append(out.Parts, MessagePart{Kind: PartMarkdown, Markdown: md, Keyboard: kb})
 			}
+		case "keyboard", "button":
+			// 独立消息按钮段：官方 keyboard 与 msg_type 平级，可挂在文本/富媒体/卡片/markdown 任一消息上，
+			// 这里挂到本次最后一条发出的消息上
+			kb, reason := parseKeyboardSeg(data)
+			if kb == nil {
+				filelog.Warnf("[onebot] %s 段无法解析为消息按钮，已忽略: %s", typ, reason)
+				out.Notes = append(out.Notes, SendNote{Title: typ, Content: reason, Fail: true})
+				return
+			}
+			out.Keyboard = kb
 		case "share", "card":
 			// 图文卡片 msg_type=8：兼容 OneBot v11 share 段 {url,title,content,image}
 			// 与官方同名字段 {title,description,url,pic_url}
@@ -2245,6 +2308,55 @@ func parseMarkdownSeg(data gjson.Result) (*dto.Markdown, *keyboard.MessageKeyboa
 		})
 	}
 	return tmp.Markdown, kb
+}
+
+// parseKeyboardSeg 解析独立 keyboard 段，支持以下 data 形式：
+//   - {"id":"模板ID"}                                  短形式
+//   - {"content":{"rows":[...]}} / {"rows":[...]}       长形式
+//   - {"keyboard":{...}}                               与 markdown 段同名包裹
+//   - {"data":"base64://..."} / {"data":{...}}         与 markdown 段相同的内嵌 JSON
+func parseKeyboardSeg(data gjson.Result) (*keyboard.MessageKeyboard, string) {
+	if inner := data.Get("data"); inner.Exists() {
+		raw := inner.Raw
+		if inner.Type == gjson.String {
+			raw = inner.String()
+			if strings.HasPrefix(raw, "base64://") {
+				b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "base64://"))
+				if err != nil {
+					return nil, "data 不是有效的 base64"
+				}
+				raw = string(b)
+			}
+		}
+		data = gjson.Parse(raw)
+	}
+	if k := data.Get("keyboard"); k.IsObject() {
+		data = k
+	}
+	if strings.Contains(data.Raw, `"click_limit"`) {
+		deprecatedClickLimitOnce.Do(func() {
+			filelog.Warnf("[onebot] keyboard 按钮 action.click_limit 已被官方废弃，已忽略该字段（此提示仅出现一次）")
+		})
+	}
+	var tmp struct {
+		ID      string                   `json:"id"`
+		Content *keyboard.CustomKeyboard `json:"content"`
+		Rows    []*keyboard.Row          `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(data.Raw), &tmp); err != nil {
+		return nil, "JSON 解析失败: " + err.Error()
+	}
+	kb := &keyboard.MessageKeyboard{ID: strings.TrimSpace(tmp.ID), Content: tmp.Content}
+	if kb.Content == nil && len(tmp.Rows) > 0 {
+		kb.Content = &keyboard.CustomKeyboard{Rows: tmp.Rows}
+	}
+	if kb.ID == "" && (kb.Content == nil || len(kb.Content.Rows) == 0) {
+		return nil, "缺少 id 或 rows"
+	}
+	if kb.ID != "" && kb.Content != nil {
+		return nil, "id（模板）与 content/rows（自定义）只能二选一"
+	}
+	return kb, ""
 }
 
 // parseCardSeg 解析 share/card 段为图文卡片（type=tuwen）。
