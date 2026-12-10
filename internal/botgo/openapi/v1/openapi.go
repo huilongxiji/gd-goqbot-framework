@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-resty/resty/v2" // resty 是一个优秀的 rest api 客户端，可以极大的减少开发基于 rest 标准接口求请求的封装工作量
+	"golang.org/x/oauth2"
 	"goqbot/internal/botgo/constant"
+	"goqbot/internal/botgo/dto"
 	"goqbot/internal/botgo/errs"
 	"goqbot/internal/botgo/log"
 	"goqbot/internal/botgo/openapi"
+	"goqbot/internal/botgo/token"
 	"goqbot/internal/botgo/version"
-	"golang.org/x/oauth2"
 )
 
 // MaxIdleConns 默认指定空闲连接池大小
@@ -26,9 +30,11 @@ type openAPI struct {
 	tokenSource oauth2.TokenSource
 	timeout     time.Duration
 
-	sandbox     bool   // 请求沙箱环境
-	debug       bool   // debug 模式，调试sdk时候使用
-	lastTraceID string // lastTraceID id
+	sandbox bool // 请求沙箱环境
+	debug   bool // debug 模式，调试sdk时候使用
+
+	traceMu     sync.RWMutex // 保护 lastTraceID
+	lastTraceID string       // lastTraceID id
 
 	restyClient *resty.Client // resty client 复用
 }
@@ -45,6 +51,8 @@ func (o *openAPI) Version() openapi.APIVersion {
 
 // TraceID 获取 lastTraceID id
 func (o *openAPI) TraceID() string {
+	o.traceMu.RLock()
+	defer o.traceMu.RUnlock()
 	return o.lastTraceID
 }
 
@@ -95,28 +103,33 @@ func (o *openAPI) setupClient(appID string) {
 			},
 		).
 		OnBeforeRequest(
-			func(c *resty.Client, _ *resty.Request) error {
+			func(_ *resty.Client, req *resty.Request) error {
 				tk, err := o.tokenSource.Token()
 				if err != nil {
 					log.Errorf("[setupClient] retrieve token failed:%s", err)
 					return err
 				}
-				c.SetAuthScheme(tk.TokenType)
+				// 写到单次请求上而非共享 restyClient，避免并发请求互相覆盖产生竞态
+				req.SetAuthScheme(tk.TokenType)
 				log.Debugf("token type:%s", tk.TokenType)
-				c.SetAuthToken(tk.AccessToken)
+				req.SetAuthToken(tk.AccessToken)
 				return nil
 			},
 		).
 		// 设置请求之后的钩子，打印日志，判断状态码
 		OnAfterResponse(
 			func(_ *resty.Client, resp *resty.Response) error {
-				log.Infof("%v", respInfo(resp))
+				if log.InfoEnabled() {
+					log.Infof("%v", respInfo(resp))
+				}
 				// 执行请求后过滤器
 				if err := openapi.DoRespFilterChains(resp.Request.RawRequest, resp.RawResponse); err != nil {
 					return err
 				}
 				traceID := resp.Header().Get(constant.HeaderTraceID)
+				o.traceMu.Lock()
 				o.lastTraceID = traceID
+				o.traceMu.Unlock()
 				// 非成功含义的状态码，需要返回 error 供调用方识别
 				if !openapi.IsSuccessStatus(resp.StatusCode()) {
 					o.handleError(resp)
@@ -158,13 +171,33 @@ func (o *openAPI) handleError(resp *resty.Response) {
 	}
 	if b.ErrCode == errs.APICodeTokenExpireOrNotExist || b.Code == errs.APICodeTokenExpireOrNotExist {
 		log.Errorf("token expire or not exist, update token")
+		token.InvalidateToken(o.tokenSource)
 		_, _ = o.tokenSource.Token()
 	}
 }
 
+const maxOpenAPILogBody = 4096
+
+// sanitizeReqBodyForLog 仅在调试日志输出时序列化请求体，省略富媒体 file_data 大体积 base64 并截断超长正文
+func sanitizeReqBodyForLog(body any) string {
+	if rm, ok := body.(*dto.RichMediaMessage); ok && rm != nil && len(rm.FileData) > 128 {
+		cp := *rm
+		cp.FileData = fmt.Sprintf("<base64 %d bytes>", len(rm.FileData))
+		body = &cp
+	}
+	b, _ := json.Marshal(body)
+	return clipLogBody(string(b))
+}
+
+func clipLogBody(s string) string {
+	if len(s) <= maxOpenAPILogBody {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxOpenAPILogBody], "") + "…[已截断]"
+}
+
 // respInfo 用于输出日志的时候格式化数据
 func respInfo(resp *resty.Response) string {
-	bodyJSON, _ := json.Marshal(resp.Request.Body)
 	return fmt.Sprintf(
 		"[OPENAPI]%v %v, traceID:%v, status:%v, elapsed:%v req: %v, resp: %v",
 		resp.Request.Method,
@@ -172,8 +205,8 @@ func respInfo(resp *resty.Response) string {
 		resp.Header().Get(constant.HeaderTraceID),
 		resp.Status(),
 		resp.Time(),
-		string(bodyJSON),
-		string(resp.Body()),
+		sanitizeReqBodyForLog(resp.Request.Body),
+		clipLogBody(string(resp.Body())),
 	)
 }
 func createTransport(localAddr net.Addr, idleConns int) *http.Transport {

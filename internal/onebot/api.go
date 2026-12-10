@@ -1658,24 +1658,28 @@ func (c *Caller) sendGroup(params gjson.Result, active bool) map[string]any {
 	}
 	out := c.parseMessage(params.Get("message"), false)
 	passiveOnly := !active && params.Get("passive_only").Bool()
-	if r := out.reply; r != nil && out.MsgID != "" && (r.scene != string(idmap.SceneGroup) || r.groupOpenID != groupOpenID) {
-		// 别的群或私聊里的消息不能当这个群的被动凭证
-		out.MsgID = ""
-		out.RefMsgID = ""
-		out.Notes = append(out.Notes, SendNote{Title: "reply", Content: "引用的不是这个群的消息，不作被动回复，也不显示引用", Fail: true})
-	}
 	if active {
 		out.MsgID = "" // 强制主动：忽略 reply、不套 lazy
-	} else if out.MsgID == "" {
-		userOpenID := ""
-		if uid := params.Get("user_id").Int(); uid != 0 {
-			userOpenID, _ = c.ids.OpenID(uid)
+		out.EventID = ""
+		out.RefMsgID = ""
+	} else {
+		if r := out.reply; r != nil && (out.MsgID != "" || out.RefMsgID != "") && (r.scene != string(idmap.SceneGroup) || r.groupOpenID != groupOpenID) {
+			// 别的群或私聊里的消息既不能当这个群的被动凭证，也不能跨会话引用
+			out.MsgID = ""
+			out.RefMsgID = ""
+			out.Notes = append(out.Notes, SendNote{Title: "reply", Content: "引用的不是这个群的消息，不作被动回复，也不显示引用", Fail: true})
 		}
-		if id, kind, found := c.ids.LazyGroup(groupOpenID, userOpenID); found {
-			if kind == "event" {
-				out.EventID = id
-			} else {
-				out.MsgID = id
+		if out.MsgID == "" {
+			userOpenID := ""
+			if uid := params.Get("user_id").Int(); uid != 0 {
+				userOpenID, _ = c.ids.OpenID(uid)
+			}
+			if id, kind, found := c.ids.LazyGroup(groupOpenID, userOpenID); found {
+				if kind == "event" {
+					out.EventID = id
+				} else {
+					out.MsgID = id
+				}
 			}
 		}
 	}
@@ -1781,8 +1785,11 @@ func (c *Caller) sendPrivate(params gjson.Result, active bool) map[string]any {
 		out.IsWakeup = true
 		out.MsgID = ""
 		out.EventID = ""
+		out.RefMsgID = ""
 	} else if active {
 		out.MsgID = "" // 强制主动：忽略 reply、不套 lazy
+		out.EventID = ""
+		out.RefMsgID = ""
 	} else if out.MsgID == "" {
 		if id, kind, found := c.ids.LazyC2C(userOpenID); found {
 			if kind == "event" {

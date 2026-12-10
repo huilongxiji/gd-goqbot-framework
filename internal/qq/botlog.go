@@ -18,6 +18,9 @@ var _ log.Logger = (*botLogger)(nil)
 // NewBotLogger 返回遵循 debug 开关的 botgo logger；debug=true 时终端显示全部日志（含 Debug 级与心跳）。
 func NewBotLogger(debug bool) log.Logger { return &botLogger{debug: debug} }
 
+// InfoEnabled 供 botgo SDK 跳过未开启调试模式时的 Info 日志拼装与序列化
+func (l *botLogger) InfoEnabled() bool { return l.debug }
+
 // heartbeatPhrases 心跳相关日志短语（botgo websocket client 输出），debug=false 时终端过滤。
 var heartbeatPhrases = []string{
 	"write Heartbeat message",

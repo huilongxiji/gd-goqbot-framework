@@ -9,6 +9,15 @@ func Debug(v ...interface{}) {
 	DefaultLogger.Debug(v...)
 }
 
+// InfoEnabled 判断当前 DefaultLogger 是否会实际输出 Info 级日志。
+// 未实现可选接口的 logger 默认视为开启。
+func InfoEnabled() bool {
+	if l, ok := DefaultLogger.(interface{ InfoEnabled() bool }); ok {
+		return l.InfoEnabled()
+	}
+	return true
+}
+
 // Info log.Info
 func Info(v ...interface{}) {
 	DefaultLogger.Info(v...)
