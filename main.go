@@ -35,7 +35,7 @@ import (
 // 版本格式：大版本.版本号.迭代次数；何时改哪一位见 CLAUDE.md
 const (
 	AppName    = "goqbot"
-	AppVersion = "1.14.16"
+	AppVersion = "1.14.17"
 )
 
 // configTemplate 为缺省配置模板，缺失 config.yml 时按此生成
@@ -62,7 +62,9 @@ func main() {
 		}
 	})
 	exeDir := "."
-	if exe, err := os.Executable(); err == nil {
+	if exe := hostctl.ExecPath(); exe != "" {
+		exeDir = filepath.Dir(exe)
+	} else if exe, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exe)
 	}
 	if !explicit {
@@ -71,34 +73,38 @@ func main() {
 
 	// 配置文件不存在则按模板生成，提示用户填写后重启
 	if _, statErr := os.Stat(*configPath); os.IsNotExist(statErr) {
-		if werr := os.WriteFile(*configPath, configTemplate, 0o644); werr != nil {
+		if werr := os.WriteFile(*configPath, configTemplate, 0o600); werr != nil {
 			filelog.Fatalf("[goqbot] 未找到配置文件且自动创建失败: %v", werr)
 		}
-		fmt.Printf("未找到配置文件，已在同级目录生成模板：\n  %s\n请填写 app_id / client_secret 等字段后重新启动本程序。\n按回车键退出...", *configPath)
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-		os.Exit(0)
+		if isStdinTerminal() {
+			fmt.Printf("未找到配置文件，已在同级目录生成模板：\n  %s\n请填写 app_id / client_secret 等字段后重新启动本程序。\n按回车键退出...", *configPath)
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		} else {
+			filelog.Errorf("[goqbot] 未找到配置文件，已生成模板 %s，请填写 app_id / client_secret 等字段后重新启动", *configPath)
+		}
+		os.Exit(1)
 	}
 
-	// 启动时校验配置文件是否缺少参数，缺失项按模板补齐默认值并写回用户配置文件（保留已有值与注释）。
-	// 若发生补全，暂停运行，提示用户编辑配置后手动重启。
-	if added, cerr := config.EnsureComplete(*configPath, configTemplate); cerr != nil {
-		fmt.Printf("配置自动补全失败（将按现有配置继续）：%v\n", cerr)
-	} else if len(added) > 0 {
-		fmt.Printf("检测到配置缺少 %d 个参数，已按默认值补充至配置文件：\n  %s\n新增参数：%v\n请检查并按需修改后重新启动本程序。\n按回车键退出...", len(added), *configPath, added)
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-		os.Exit(0)
-	}
+	// 启动时校验配置文件是否缺少新版本新增的参数，缺失项按模板补齐默认值并写回（保留已有值与注释）。
+	// 补齐后记录日志并继续运行，避免通过 WebUI 在线更新重启或后台服务运行时直接退出停机。
+	addedKeys, ensureErr := config.EnsureComplete(*configPath, configTemplate)
 
 	if abs, err := filepath.Abs(*configPath); err == nil {
 		*configPath = abs
 	}
-	if run(*configPath, exeDir) {
+	if run(*configPath, exeDir, addedKeys, ensureErr) {
 		// 插件请求了重启（host.restart / 修改配置 / 更新程序）：资源已全部释放，用同样的参数重新运行
 		if err := hostctl.ExecSelf(); err != nil {
 			filelog.Errorf("[goqbot] 重启失败: %v", err)
 			os.Exit(1)
 		}
 	}
+}
+
+// isStdinTerminal 判断标准输入是否为交互终端（后台服务 / 容器 / 管道下不阻塞等待回车）
+func isStdinTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // countServers 统计开启的正向、反向 WS 连接数，以及停用的连接数
@@ -117,8 +123,8 @@ func countServers(ob config.OneBotConfig) (forward, reverse, disabled int) {
 }
 
 // run 装配并运行全部组件，直到收到退出信号或重启请求；返回 true 表示需要重启。
-// 所有资源（插件、下游连接、数据库、日志文件）在返回前释放。
-func run(configPath, exeDir string) (restart bool) {
+// 所有资源（插件、QQ 上游连接、OneBot 下游连接、数据库、日志文件）均通过 defer 按严格逆序在返回前释放。
+func run(configPath, exeDir string, addedKeys []string, ensureErr error) (restart bool) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		filelog.Fatalf("[goqbot] 加载配置失败: %v", err)
@@ -136,7 +142,7 @@ func run(configPath, exeDir string) (restart bool) {
 	}
 	defer func() {
 		if err := filelog.Close(); err != nil {
-			filelog.Fatalf("[goqbot] 关闭文件日志失败: %v", err)
+			filelog.Errorf("[goqbot] 关闭文件日志失败: %v", err)
 		}
 	}()
 	log.SetFlags(0)
@@ -144,6 +150,11 @@ func run(configPath, exeDir string) (restart bool) {
 	filelog.SetDebug(cfg.Log.Debug)
 	filelog.SetOneBotDebug(cfg.OneBot.Debug)
 	log.Printf("[goqbot] %s %s 正在启动（%s-%s）", AppName, AppVersion, runtime.GOOS, runtime.GOARCH)
+	if ensureErr != nil {
+		filelog.Warnf("[goqbot] 配置自动补全失败（将按现有配置继续）：%v", ensureErr)
+	} else if len(addedKeys) > 0 {
+		filelog.Warnf("[goqbot] 检测到配置缺少 %d 个参数，已按默认值补充至 %s：%v", len(addedKeys), configPath, addedKeys)
+	}
 	if cfg.Log.Debug {
 		log.Printf("[goqbot] 框架调试模式已开启（log.debug），会输出全部调试信息")
 	}
@@ -157,6 +168,7 @@ func run(configPath, exeDir string) (restart bool) {
 
 	// 共享组件
 	var ids *idmap.Store
+	var idmapPath string
 	if cfg.IDMap.Disabled {
 		ids = idmap.New()
 		filelog.Warnf("[idmap] ID 对照表只存在内存里（idmap.disabled 为 true），重启后无法再撤回、引用以前的消息")
@@ -164,10 +176,9 @@ func run(configPath, exeDir string) (restart bool) {
 		p := cfg.IDMap.Path
 		if !filepath.IsAbs(p) {
 			// 相对路径=可执行文件同级目录，与 config 解析一致
-			if exe, e := os.Executable(); e == nil {
-				p = filepath.Join(filepath.Dir(exe), p)
-			}
+			p = filepath.Join(exeDir, p)
 		}
+		idmapPath = p
 		keepDays := cfg.IDMap.KeepDaysOrDefault()
 		maxMB := cfg.IDMap.MaxSizeMBOrDefault()
 		ids, err = idmap.Open(p, idmap.Options{KeepDays: keepDays, MaxBytes: int64(maxMB) << 20})
@@ -186,7 +197,7 @@ func run(configPath, exeDir string) (restart bool) {
 	}
 	defer func() {
 		if err := ids.Close(); err != nil {
-			filelog.Fatalf("[idmap] 关闭 ID 对照表失败: %v", err)
+			filelog.Errorf("[idmap] 关闭 ID 对照表失败: %v", err)
 		}
 	}()
 	bus := onebot.NewEventBus()
@@ -197,6 +208,10 @@ func run(configPath, exeDir string) (restart bool) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
 
 	// 重启请求：稍等片刻再执行，让发起请求的插件先收到回复
 	restartCh := make(chan string, 1)
@@ -217,6 +232,7 @@ func run(configPath, exeDir string) (restart bool) {
 	}
 	// JS / TS 插件：数据目录 plugin-data/ 在可执行文件同级；内置启动器写到 plugin-data/.goqbot/；Node 按 plugins.node > runtime/ > PATH 查找
 	dataRoot := filepath.Join(exeDir, "plugin-data")
+	caller.SetProtectedPaths(configPath, configPath+".bak", idmapPath, filepath.Join(dataRoot, "webui"))
 	// WebUI 默认关闭，config.yml 里 webui.enabled 为 true 才启动；插件文件夹里的 plugin.yml 写了 enabled: false 时同样不启动
 	discoverOpts := plugins.DiscoverOptions{DataRoot: dataRoot}
 	if !cfg.WebUI.IsEnabled() {
@@ -274,6 +290,7 @@ func run(configPath, exeDir string) (restart bool) {
 
 	// 启动 OneBot 下游连接。之后改了配置里的下游连接会立即按差异更新，不用重启
 	conns := onebot.NewConnections(selfID, bus, caller)
+	defer conns.StopAll()
 	if fw, rev, off := countServers(cfg.OneBot); fw+rev > 0 {
 		text := fmt.Sprintf("[onebot] 下游连接 %d 条：正向 WS %d 条、反向 WS %d 条", fw+rev, fw, rev)
 		if off > 0 {
@@ -293,11 +310,12 @@ func run(configPath, exeDir string) (restart bool) {
 	// 替换 botgo logger：普通模式只留警告和错误，框架调试模式（log.debug）下全部输出
 	botgo.SetLogger(qq.NewBotLogger(cfg.Log.Debug))
 
-	// 启动 QQ 上游连接
+	// 启动 QQ 上游连接（非阻塞；退出/重启前由 defer 停止连接并等待后台协程结束）
 	qqClient := qq.NewClient(&cfg.QQ, ids, conv, caller, cfg.Log.Debug)
+	defer qqClient.Stop()
 	caller.SetReadyFunc(qqClient.Online)
 	if err := qqClient.Start(ctx); err != nil {
-		filelog.Fatalf("[qq] 启动 QQ 连接失败: %v", err)
+		filelog.Errorf("[qq] 启动 QQ 连接失败: %v", err)
 	}
 	// 插件可调用的运行管理能力（host.*）
 	pluginManager.SetHost(hostctl.New(hostctl.Options{
@@ -308,7 +326,7 @@ func run(configPath, exeDir string) (restart bool) {
 		LogDir:         logDir,
 		LogEnabled:     cfg.Log.FileEnabled(),
 		SelfID:         func() int64 { return selfID },
-		QQReady:        qqClient.Ready,
+		QQReady:        qqClient.Online,
 		QQBotName:      qqClient.BotName,
 		Connections:    conns.Status,
 		Plugins:        pluginManager.List,
@@ -316,12 +334,13 @@ func run(configPath, exeDir string) (restart bool) {
 		RequestRestart: requestRestart,
 		Running:        cfg,
 		ApplyOneBot: func(ob config.OneBotConfig) any {
+			caller.SetParseCQInText(ob.ParseCQInText)
 			return conns.Apply(ob)
 		},
 	}))
 
-	// 上游启动成功后才拉起插件，避免 Fatalf 跳过 defer 留下子进程。
 	// 插件在后台握手，单个插件失败不影响 OneBot 与 QQ 连接；状态可用 get_plugin_list 查询。
+	// defer 顺序保证退出或重启时：先关插件 -> 停 QQ 连接 -> 停 OneBot 下游并释放端口 -> 关 idmap -> 关日志文件。
 	defer pluginManager.Close()
 	if n := pluginManager.EnabledCount(); n > 0 {
 		pluginManager.Start(ctx)
@@ -333,9 +352,6 @@ func run(configPath, exeDir string) (restart bool) {
 
 	log.Printf("[goqbot] %s %s 已启动，等待连接...", AppName, AppVersion)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sig)
 	select {
 	case <-sig:
 		log.Println("[goqbot] 收到退出信号，正在关闭...")
@@ -344,11 +360,6 @@ func run(configPath, exeDir string) (restart bool) {
 	case reason := <-restartCh:
 		log.Printf("[goqbot] 正在重启（%s）...", reason)
 		restart = true
-		// 先关插件，再断开下游与 QQ 连接、释放监听端口，新进程才能重新监听、打开数据库
-		pluginManager.Close()
-		conns.StopAll()
-		qqClient.Stop()
 	}
-	cancel()
 	return restart
 }

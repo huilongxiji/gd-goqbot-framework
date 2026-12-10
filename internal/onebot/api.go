@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,18 +40,19 @@ const fwdCacheLimit = 1000
 
 // Caller OneBot v11 API 动作调用器
 type Caller struct {
-	mu         sync.RWMutex     // 保护下列可在运行期被注入/更新的字段
-	selfID     int64            // 上报用 self_id
-	appID      string           // 机器人 AppID，昵称缺省时作回退
-	nickname   string           // READY 后写入的真实机器人用户名
-	appName    string           // get_version_info 用程序名
-	appVersion string           // get_version_info 用版本号
-	sender     MessageSender    // QQ 发送通道，由 qq.Client 注入
-	gateway    GatewayQuerier   // /gateway/bot 查询器，由 qq.Client 注入
-	debug      bool             // true=打印收到的动作日志
-	cqInText   bool             // true=文字段里的 [CQ:...] 也按 CQ 码转换（onebot.parse_cq_in_text）
-	plugins    *plugins.Manager // 插件宿主，由 main 注入；未注入时插件动作返回不可用
-	ready      func() bool      // QQ 连接是否已就绪，由 main 注入；get_status 用
+	mu             sync.RWMutex     // 保护下列可在运行期被注入/更新的字段
+	selfID         int64            // 上报用 self_id
+	appID          string           // 机器人 AppID，昵称缺省时作回退
+	nickname       string           // READY 后写入的真实机器人用户名
+	appName        string           // get_version_info 用程序名
+	appVersion     string           // get_version_info 用版本号
+	sender         MessageSender    // QQ 发送通道，由 qq.Client 注入
+	gateway        GatewayQuerier   // /gateway/bot 查询器，由 qq.Client 注入
+	debug          bool             // true=打印收到的动作日志
+	cqInText       bool             // true=文字段里的 [CQ:...] 也按 CQ 码转换（onebot.parse_cq_in_text）
+	plugins        *plugins.Manager // 插件宿主，由 main 注入；未注入时插件动作返回不可用
+	ready          func() bool      // QQ 连接是否已就绪，由 main 注入；get_status 用
+	protectedPaths []string         // 禁止作为本地富媒体文件读取的敏感文件或目录（绝对路径）
 
 	ids *idmap.Store // openid<->数字 id 映射，用于动作里的 id 反查
 
@@ -82,6 +85,27 @@ func NewCaller(selfID int64, appID string, ids *idmap.Store, debug bool, appName
 func (c *Caller) SetParseCQInText(on bool) {
 	c.mu.Lock()
 	c.cqInText = on
+	c.mu.Unlock()
+}
+
+// SetProtectedPaths 登记禁止通过本地富媒体路径读取的敏感文件或目录（如 config.yml、idmap.db、WebUI 数据目录）
+func (c *Caller) SetProtectedPaths(paths ...string) {
+	var cleaned []string
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		cleaned = append(cleaned, filepath.Clean(p))
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			cleaned = append(cleaned, filepath.Clean(real))
+		}
+	}
+	c.mu.Lock()
+	c.protectedPaths = cleaned
 	c.mu.Unlock()
 }
 
@@ -1194,7 +1218,7 @@ func (c *Caller) uploadMediaImage(params gjson.Result) map[string]any {
 	if fail != nil {
 		return fail
 	}
-	m := parseMediaData(params.Get("file").String(), params.Get("url").String(), params.Get("name").String())
+	m := c.parseMediaData(params.Get("file").String(), params.Get("url").String(), params.Get("name").String())
 	if m == nil {
 		return failed(1400, "缺少或无法读取 file（支持 base64://、file://、本地绝对路径、http(s)）")
 	}
@@ -1536,6 +1560,12 @@ func partSummary(out *OutMessage) string {
 			parts = append(parts, fmt.Sprintf("text(%q)", clip(p.Text, 30)))
 		case PartImage:
 			parts = append(parts, "image")
+		case PartVideo:
+			parts = append(parts, "video")
+		case PartRecord:
+			parts = append(parts, "record")
+		case PartFile:
+			parts = append(parts, "file")
 		case PartMarkdown:
 			parts = append(parts, "markdown")
 		case PartCard:
@@ -2038,23 +2068,23 @@ func (c *Caller) parseMessage(msg gjson.Result, private bool) *OutMessage {
 				out.Notes = append(out.Notes, *note)
 			}
 		case "image":
-			img := parseImageData(data.Get("file").String(), data.Get("url").String())
+			img := c.parseImageData(data.Get("file").String(), data.Get("url").String())
 			if img != nil {
 				flushText()
 				out.Parts = append(out.Parts, MessagePart{Kind: PartImage, Image: *img})
 			}
 		case "video":
-			if m := parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
+			if m := c.parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
 				flushText()
 				out.Parts = append(out.Parts, MessagePart{Kind: PartVideo, Media: *m})
 			}
 		case "record", "voice", "audio":
-			if m := parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
+			if m := c.parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
 				flushText()
 				out.Parts = append(out.Parts, MessagePart{Kind: PartRecord, Media: *m})
 			}
 		case "file":
-			if m := parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
+			if m := c.parseMediaData(data.Get("file").String(), data.Get("url").String(), data.Get("name").String()); m != nil {
 				flushText()
 				out.Parts = append(out.Parts, MessagePart{Kind: PartFile, Media: *m})
 			}
@@ -2254,37 +2284,139 @@ var (
 	deprecatedClickLimitOnce sync.Once
 )
 
+// hasLeadingWindowsDrive Windows 下判断形如 "/C:/..." 的 URL Path 前缀
+func hasLeadingWindowsDrive(p string) bool {
+	return runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' &&
+		((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':'
+}
+
+// resolveLocalMediaPath 解析 file:// URL 或本地绝对路径（兼容 Unix / Windows 盘符与百分号编码）
+func resolveLocalMediaPath(src string) (string, bool) {
+	if strings.HasPrefix(src, "file://") {
+		if u, err := url.Parse(src); err == nil && u.Scheme == "file" {
+			p := u.Path
+			if unescaped, uerr := url.PathUnescape(p); uerr == nil {
+				p = unescaped
+			}
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				if runtime.GOOS == "windows" && len(u.Host) == 2 && u.Host[1] == ':' {
+					p = u.Host + p
+				} else {
+					p = "//" + u.Host + p
+				}
+			}
+			if hasLeadingWindowsDrive(p) {
+				p = p[1:]
+			} else if runtime.GOOS != "windows" {
+				for strings.HasPrefix(p, "//") {
+					p = p[1:]
+				}
+			}
+			return filepath.FromSlash(p), p != ""
+		}
+		p := strings.TrimPrefix(src, "file://")
+		if unescaped, err := url.PathUnescape(p); err == nil {
+			p = unescaped
+		}
+		if hasLeadingWindowsDrive(p) {
+			p = p[1:]
+		} else if runtime.GOOS != "windows" {
+			for strings.HasPrefix(p, "//") {
+				p = p[1:]
+			}
+		}
+		return filepath.FromSlash(p), p != ""
+	}
+	if strings.HasPrefix(src, "/") || filepath.IsAbs(src) {
+		return filepath.Clean(src), true
+	}
+	return "", false
+}
+
+// sensitiveBasenames 无论位于何处都禁止作为富媒体外发的框架配置文件名
+var sensitiveBasenames = []string{
+	"config.yml", "config.yml.bak", "plugin.yml", "idmap.db", "idmap.db.compact",
+}
+
+// isLocalPathBlocked 检查本地路径是否命中受保护的配置文件、数据库或管理目录（同时解析软链接防绕过）
+func (c *Caller) isLocalPathBlocked(path string) bool {
+	candidates := []string{filepath.Clean(path)}
+	if abs, err := filepath.Abs(path); err == nil {
+		candidates = append(candidates, filepath.Clean(abs))
+		if real, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+			candidates = append(candidates, filepath.Clean(real))
+		}
+	} else if real, rerr := filepath.EvalSymlinks(path); rerr == nil {
+		candidates = append(candidates, filepath.Clean(real))
+	}
+
+	c.mu.RLock()
+	protected := append([]string(nil), c.protectedPaths...)
+	c.mu.RUnlock()
+
+	sep := string(filepath.Separator)
+	samePath := func(a, b string) bool {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	inDir := func(p, dir string) bool {
+		prefix := dir
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
+		}
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			return len(p) > len(prefix) && strings.EqualFold(p[:len(prefix)], prefix)
+		}
+		return strings.HasPrefix(p, prefix)
+	}
+
+	for _, cand := range candidates {
+		base := filepath.Base(cand)
+		for _, sb := range sensitiveBasenames {
+			if strings.EqualFold(base, sb) {
+				return true
+			}
+		}
+		for _, prot := range protected {
+			if samePath(cand, prot) || inDir(cand, prot) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // parseImageData 按 file/url 判别图片来源（base64://、http(s)、file://、本地绝对路径）并构造 OutImage
-func parseImageData(file, url string) *OutImage {
+func (c *Caller) parseImageData(file, rawURL string) *OutImage {
 	src := file
 	if src == "" {
-		src = url
+		src = rawURL
 	}
 	if src == "" {
 		return nil
 	}
-	switch {
-	case strings.HasPrefix(src, "base64://"):
+	if strings.HasPrefix(src, "base64://") {
 		return &OutImage{Base64: strings.TrimPrefix(src, "base64://")}
-	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"):
-		return &OutImage{URL: src}
-	case strings.HasPrefix(src, "file://"):
-		return readLocalImage(strings.TrimPrefix(src, "file://"))
-	case strings.HasPrefix(src, "/"):
-		return readLocalImage(src)
-	default:
-		if url != "" && (strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
-			return &OutImage{URL: url}
-		}
-		return nil
 	}
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+		return &OutImage{URL: src}
+	}
+	if localPath, ok := resolveLocalMediaPath(src); ok {
+		return c.readLocalImage(localPath)
+	}
+	if rawURL != "" && (strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://")) {
+		return &OutImage{URL: rawURL}
+	}
+	return nil
 }
 
 // readLocalImage 读取本地图片文件并 base64 编码（走 FileData 直传，无需图床）
-func readLocalImage(path string) *OutImage {
-	// file:///abs 形式 TrimPrefix 后可能仍带前导 //，规整为 /
-	for strings.HasPrefix(path, "//") {
-		path = path[1:]
+func (c *Caller) readLocalImage(path string) *OutImage {
+	if c.isLocalPathBlocked(path) {
+		filelog.Errorf("[onebot] 拒绝读取受保护的本地文件: %s", path)
+		return nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -2296,58 +2428,50 @@ func readLocalImage(path string) *OutImage {
 
 // parseMediaData 解析视频/语音/文件段的来源（base64://、http(s)、file://、本地绝对路径）为 OutMedia。
 // name 为下游显式文件名，缺省时从 URL/路径的 basename 兜底（供 file_type=4 透传/分片上传）。
-func parseMediaData(file, url, name string) *OutMedia {
+func (c *Caller) parseMediaData(file, rawURL, name string) *OutMedia {
 	src := file
 	if src == "" {
-		src = url
+		src = rawURL
 	}
 	if src == "" {
 		return nil
 	}
 	m := &OutMedia{FileName: name}
-	switch {
-	case strings.HasPrefix(src, "base64://"):
+	if strings.HasPrefix(src, "base64://") {
 		m.Base64 = strings.TrimPrefix(src, "base64://")
-	case strings.HasPrefix(src, "http://"), strings.HasPrefix(src, "https://"):
+		return m
+	}
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		m.URL = src
 		if m.FileName == "" {
 			m.FileName = fileNameFromURL(src)
 		}
-	case strings.HasPrefix(src, "file://"):
-		path := strings.TrimPrefix(src, "file://")
-		for strings.HasPrefix(path, "//") {
-			path = path[1:]
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			filelog.Errorf("[onebot] 读取本地富媒体失败 %s: %v", path, err)
-			return nil
-		}
-		m.Base64 = base64.StdEncoding.EncodeToString(data)
-		if m.FileName == "" {
-			m.FileName = filepath.Base(path)
-		}
-	case strings.HasPrefix(src, "/"):
-		data, err := os.ReadFile(src)
-		if err != nil {
-			filelog.Errorf("[onebot] 读取本地富媒体失败 %s: %v", src, err)
-			return nil
-		}
-		m.Base64 = base64.StdEncoding.EncodeToString(data)
-		if m.FileName == "" {
-			m.FileName = filepath.Base(src)
-		}
-	default:
-		if url != "" && (strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
-			m.URL = url
-			if m.FileName == "" {
-				m.FileName = fileNameFromURL(url)
-			}
-		} else {
-			return nil
-		}
+		return m
 	}
-	return m
+	if localPath, ok := resolveLocalMediaPath(src); ok {
+		if c.isLocalPathBlocked(localPath) {
+			filelog.Errorf("[onebot] 拒绝读取受保护的本地文件: %s", localPath)
+			return nil
+		}
+		data, err := os.ReadFile(localPath)
+		if err != nil {
+			filelog.Errorf("[onebot] 读取本地富媒体失败 %s: %v", localPath, err)
+			return nil
+		}
+		m.Base64 = base64.StdEncoding.EncodeToString(data)
+		if m.FileName == "" {
+			m.FileName = filepath.Base(localPath)
+		}
+		return m
+	}
+	if rawURL != "" && (strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://")) {
+		m.URL = rawURL
+		if m.FileName == "" {
+			m.FileName = fileNameFromURL(rawURL)
+		}
+		return m
+	}
+	return nil
 }
 
 // fileNameFromURL 从 URL 路径尾段取文件名（去掉 query），无法判定时返回空串
@@ -2397,7 +2521,7 @@ func (c *Caller) handleScopedRequest(payload []byte, scope requestScope) []byte 
 	if filelog.Enabled() && !c.isPluginAction(action) {
 		filelog.WriteFile([]byte(filelog.FormatInfo(fmt.Sprintf(
 			"[onebot] action=%s params=%s echo=%v",
-			action, params.Raw, j.Get("echo").Value(),
+			action, sanitizeParamsForLog(params.Raw), j.Get("echo").Value(),
 		))))
 	}
 	ret := c.callScoped(action, params, scope)

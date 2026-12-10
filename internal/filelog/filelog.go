@@ -2,6 +2,7 @@
 package filelog
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -47,10 +48,11 @@ func Enabled() bool {
 	return enabled
 }
 
-// Close 关闭当前日志文件。
+// Close 关闭当前日志文件并停用文件写入，避免关闭后残留协程再次重新打开日志文件。
 func Close() error {
 	mu.Lock()
 	defer mu.Unlock()
+	enabled = false
 	if file == nil {
 		return nil
 	}
@@ -208,6 +210,7 @@ func openTodayLocked() error {
 
 // stdLogWriter 为标准 log 包提供统一格式输出（stderr + 可选文件）。
 type stdLogWriter struct {
+	mu  sync.Mutex
 	buf []byte
 }
 
@@ -218,14 +221,23 @@ func StdLogWriter() io.Writer {
 
 // Write 实现 io.Writer：按行切分标准 log 的输出，逐行格式化后写入终端与日志文件
 func (w *stdLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	var lines []string
 	w.buf = append(w.buf, p...)
 	for {
-		i := strings.IndexByte(string(w.buf), '\n')
+		i := bytes.IndexByte(w.buf, '\n')
 		if i < 0 {
 			break
 		}
-		line := string(w.buf[:i])
+		lines = append(lines, string(w.buf[:i]))
 		w.buf = w.buf[i+1:]
+	}
+	if len(w.buf) == 0 {
+		w.buf = w.buf[:0]
+	}
+	w.mu.Unlock()
+
+	for _, line := range lines {
 		out := FormatInfo(line)
 		_, _ = os.Stderr.WriteString(out)
 		WriteFile([]byte(out))

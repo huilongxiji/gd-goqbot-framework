@@ -99,13 +99,18 @@ func (c *wsConn) writeText(b []byte) error {
 // tryWriteText 推事件用：不等待，队列堆满时返回 errQueueFull（调用方会断开这个连接），
 // 避免一个处理慢的框架让所有连接的事件推送都卡住
 func (c *wsConn) tryWriteText(b []byte) error {
+	return c.tryWriteFrame(outboundFrame{payload: b, replay: true})
+}
+
+// tryWriteFrame 非阻塞投递一帧（可指定写失败时是否允许进入反向 WS 重发缓存）
+func (c *wsConn) tryWriteFrame(frame outboundFrame) error {
 	select {
 	case <-c.closeCh:
 		return errConnClosed
 	default:
 	}
 	select {
-	case c.writeCh <- outboundFrame{payload: b, replay: true}:
+	case c.writeCh <- frame:
 		return nil
 	default:
 		return errQueueFull
@@ -152,6 +157,16 @@ func (c *wsConn) handleRequest(payload []byte) {
 	// 插件结果可能包含 Cookie 等凭证，只属于本次连接，不放入重连重发缓存
 	if err := c.writeFrame(outboundFrame{payload: resp, replay: !c.caller.isPluginRequest(payload)}); err != nil {
 		filelog.Errorf("[onebot] 写回动作响应失败: %v", err)
+	}
+}
+
+// drainLoop 仅事件推送连接（/event）的读循环：处理 Ping/Close 控制帧，对端断开时立即退出并回收资源
+func (c *wsConn) drainLoop() {
+	defer func() { _ = c.close() }()
+	for {
+		if _, _, err := c.conn.NextReader(); err != nil {
+			return
+		}
 	}
 }
 
@@ -291,10 +306,16 @@ func (s *WSServer) track(conn *wsConn, event bool) bool {
 	return true
 }
 
-// untrack 连接断开后移除登记
+// untrack 连接断开后移除登记（同时清理 conns 与 eventCon）
 func (s *WSServer) untrack(conn *wsConn) {
 	s.mu.Lock()
 	delete(s.conns, conn)
+	for i, c := range s.eventCon {
+		if c == conn {
+			s.eventCon = append(s.eventCon[:i], s.eventCon[i+1:]...)
+			break
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -424,7 +445,11 @@ func (s *WSServer) handleEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("[onebot] 正向 WS 连接成功: %s (/event)，客户端 %s", r.RemoteAddr, clientLabel(r))
 	conn := newWSConn(c, s.caller, nil, s.scope())
-	s.track(conn, true)
+	if !s.track(conn, true) {
+		return
+	}
+	defer s.untrack(conn)
+	conn.drainLoop()
 }
 
 // handleAPI 处理 /api 端点：升级后只接收并处理动作请求

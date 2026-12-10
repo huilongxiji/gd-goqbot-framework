@@ -2,6 +2,8 @@ package onebot
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +15,15 @@ import (
 	"goqbot/internal/config"
 	"goqbot/internal/filelog"
 )
+
+// maxSendFailures 反向 WS 写失败待重发缓存的条数上限，超出时淘汰最早的，防止断线期间无界增长
+const maxSendFailures = 256
+
+// reverseDialer 反向 WS 拨号器，带明确握手超时并支持通过 context 立即取消
+var reverseDialer = websocket.Dialer{
+	Proxy:            http.ProxyFromEnvironment,
+	HandshakeTimeout: 15 * time.Second,
+}
 
 // WSClient 反向 OneBot v11 WebSocket 客户端
 type WSClient struct {
@@ -26,19 +37,41 @@ type WSClient struct {
 	event     *wsConn                       // event 端点连接（仅推事件）
 	api       *wsConn                       // api 端点连接（仅收动作请求）
 	stopped   bool                          // 已调用 Stop（受 mu 保护）
-	stop      chan struct{}                 // 关闭信号，触发各 goroutine 退出
+	ctx       context.Context               // Stop 时取消，立即中断拨号
+	cancel    context.CancelFunc
+	stop      chan struct{} // 关闭信号，触发各 goroutine 退出
 	stopOnce  sync.Once
 	unsub     func() // 取消事件总线订阅
 
 	failMu       sync.Mutex
-	sendFailures [][]byte // 写失败缓存，跨重连重发
+	sendFailures [][]byte // 写失败缓存，跨重连重发（有界）
 }
 
-// cacheFailure 缓存一条发送失败的消息，待下次连接成功后重发
+// cacheFailure 缓存一条发送失败的消息，待下次连接成功后重发（超出上限时丢弃最旧的）
 func (c *WSClient) cacheFailure(b []byte) {
 	c.failMu.Lock()
 	defer c.failMu.Unlock()
+	if len(c.sendFailures) >= maxSendFailures {
+		c.sendFailures[0] = nil
+		c.sendFailures = c.sendFailures[1:]
+	}
 	c.sendFailures = append(c.sendFailures, append([]byte(nil), b...))
+}
+
+// requeueFailures 把重发中途因再次断线而尚未投递的消息放回缓存头部（受上限约束）
+func (c *WSClient) requeueFailures(unsent [][]byte) {
+	if len(unsent) == 0 {
+		return
+	}
+	c.failMu.Lock()
+	defer c.failMu.Unlock()
+	merged := make([][]byte, 0, len(unsent)+len(c.sendFailures))
+	merged = append(merged, unsent...)
+	merged = append(merged, c.sendFailures...)
+	if len(merged) > maxSendFailures {
+		merged = merged[len(merged)-maxSendFailures:]
+	}
+	c.sendFailures = merged
 }
 
 // flushFailures 将缓存的失败消息逐条投递到新连接
@@ -47,8 +80,9 @@ func (c *WSClient) flushFailures(conn *wsConn) {
 	pending := c.sendFailures
 	c.sendFailures = nil
 	c.failMu.Unlock()
-	for _, b := range pending {
+	for i, b := range pending {
 		if err := conn.writeText(b); err != nil {
+			c.requeueFailures(pending[i:])
 			return
 		}
 	}
@@ -56,12 +90,15 @@ func (c *WSClient) flushFailures(conn *wsConn) {
 
 // NewWSClient 创建反向 WS 客户端
 func NewWSClient(cfg *config.WSReverseServerConfig, obCfg *config.OneBotConfig, selfID int64, bus *EventBus, caller *Caller) *WSClient {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &WSClient{
 		cfg:    cfg,
 		obCfg:  obCfg,
 		selfID: selfID,
 		bus:    bus,
 		caller: caller,
+		ctx:    ctx,
+		cancel: cancel,
 		stop:   make(chan struct{}),
 	}
 	c.unsub = bus.OnPush(c.onEventPush)
@@ -82,10 +119,13 @@ func (c *WSClient) Run() {
 	}
 }
 
-// Stop 停止客户端：断开所有端点，不再重连（可重复调用）
+// Stop 停止客户端：断开所有端点，立即取消拨号且不再重连（可重复调用）
 func (c *WSClient) Stop() {
 	c.stopOnce.Do(func() {
 		close(c.stop)
+		if c.cancel != nil {
+			c.cancel()
+		}
 		c.unsub()
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -95,6 +135,7 @@ func (c *WSClient) Stop() {
 				_ = conn.close()
 			}
 		}
+		c.universal, c.event, c.api = nil, nil, nil
 	})
 }
 
@@ -118,6 +159,11 @@ func (c *WSClient) connectLoop(typ, addr string, conptr **wsConn, sendHandshake 
 		default:
 		}
 		if err := c.connect(typ, addr, conptr, sendHandshake, fails); err != nil {
+			select {
+			case <-c.stop:
+				return
+			default:
+			}
 			fails++
 			switch {
 			case fails == 1:
@@ -152,7 +198,7 @@ func (c *WSClient) connect(typ, addr string, conptr **wsConn, sendHandshake bool
 	if c.obCfg.AccessToken != "" {
 		header["Authorization"] = []string{"Token " + c.obCfg.AccessToken}
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(addr, header)
+	conn, _, err := reverseDialer.DialContext(c.ctx, addr, header)
 	if err != nil {
 		return err
 	}
@@ -180,6 +226,13 @@ func (c *WSClient) connect(typ, addr string, conptr **wsConn, sendHandshake bool
 	}
 	*conptr = wrapped
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if *conptr == wrapped {
+			*conptr = nil
+		}
+		c.mu.Unlock()
+	}()
 	c.flushFailures(wrapped)
 
 	if typ != "Event" {
@@ -231,26 +284,39 @@ func (c *WSClient) listenAPI(typ string, conn *wsConn) {
 
 // onEventPush 事件总线回调：向 universal/event 连接写事件，返回成功投递数
 func (c *WSClient) onEventPush(ev *Event) int {
+	return c.pushRaw(ev.Raw, true)
+}
+
+// pushRaw 向 universal/event 连接非阻塞推送一帧；replay 控制写失败时是否放入待重发缓存（心跳不重发）
+func (c *WSClient) pushRaw(raw []byte, replay bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delivered := 0
-	push := func(conn *wsConn, typ string) {
+	push := func(conptr **wsConn, typ string) {
+		conn := *conptr
 		if conn == nil {
 			return
 		}
-		if err := conn.tryWriteText(ev.Raw); err != nil {
-			filelog.Warnf("[onebot] 向反向 WS %s 推送事件失败: %v，已断开（会自动重连）", typ, err)
+		if conn.isClosed() {
+			*conptr = nil
+			return
+		}
+		if err := conn.tryWriteFrame(outboundFrame{payload: raw, replay: replay}); err != nil {
+			*conptr = nil
+			if !errors.Is(err, errConnClosed) {
+				filelog.Warnf("[onebot] 向反向 WS %s 推送事件失败: %v，已断开（会自动重连）", typ, err)
+			}
 			_ = conn.close()
 			return
 		}
 		delivered++
 	}
-	push(c.universal, "Universal")
-	push(c.event, "Event")
+	push(&c.universal, "Universal")
+	push(&c.event, "Event")
 	return delivered
 }
 
-// StartHeartbeat 启动反向连接心跳推送
+// StartHeartbeat 启动反向连接心跳推送（心跳帧不进入断线重发缓存）
 func (c *WSClient) StartHeartbeat() {
 	if c.obCfg.HeartbeatInterval <= 0 {
 		return
@@ -263,7 +329,7 @@ func (c *WSClient) StartHeartbeat() {
 			case <-c.stop:
 				return
 			case <-ticker.C:
-				c.onEventPush(&Event{Raw: Heartbeat(c.selfID, int64(c.obCfg.HeartbeatInterval))})
+				c.pushRaw(Heartbeat(c.selfID, int64(c.obCfg.HeartbeatInterval)), false)
 			}
 		}
 	}()

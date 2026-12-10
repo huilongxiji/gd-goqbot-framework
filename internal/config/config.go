@@ -217,7 +217,11 @@ func EnsureComplete(path string, template []byte) ([]string, error) {
 	if err := enc.Close(); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+	perm := os.FileMode(0o600)
+	if st, err := os.Stat(path); err == nil {
+		perm = st.Mode().Perm()
+	}
+	if err := os.WriteFile(path, buf.Bytes(), perm); err != nil {
 		return nil, fmt.Errorf("写回配置失败: %w", err)
 	}
 	return added, nil

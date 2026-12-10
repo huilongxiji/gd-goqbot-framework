@@ -95,6 +95,9 @@ func restartRequired(running, next *config.Config) []string {
 	if running.OneBot.DowntimeMessage != next.OneBot.DowntimeMessage {
 		out = append(out, "onebot.downtime_message")
 	}
+	if running.OneBot.ParseCQInText != next.OneBot.ParseCQInText {
+		out = append(out, "onebot.parse_cq_in_text")
+	}
 	if !reflect.DeepEqual(running.IDMap, next.IDMap) {
 		out = append(out, "idmap")
 	}
@@ -326,6 +329,7 @@ func (s *Service) writeConfig(content []byte, restart bool) (map[string]any, err
 		result["applied"] = s.opts.ApplyOneBot(cfg.OneBot)
 		s.running.OneBot.AccessToken = cfg.OneBot.AccessToken
 		s.running.OneBot.HeartbeatInterval = cfg.OneBot.HeartbeatInterval
+		s.running.OneBot.ParseCQInText = cfg.OneBot.ParseCQInText
 		s.running.OneBot.Servers = cfg.OneBot.Servers
 	}
 	result["restart_required"] = restartRequired(&s.running, cfg)

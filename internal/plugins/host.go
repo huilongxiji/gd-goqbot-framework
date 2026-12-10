@@ -1,12 +1,12 @@
 package plugins
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -389,8 +389,11 @@ func decodeArgs(args json.RawMessage, dest any) error {
 	return nil
 }
 
-// TailFile 读取文本文件的最后 n 行（最多读末尾 4 MiB）
+// TailFile 读取文本文件的最后 n 行（最多读末尾 4 MiB；不依赖 Scanner 行长限制，超长单行截断展示而非报错）
 func TailFile(path string, n int) ([]string, error) {
+	if n <= 0 {
+		return []string{}, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -400,32 +403,48 @@ func TailFile(path string, n int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	const maxRead = 4 << 20
+	const (
+		maxRead      = 4 << 20
+		maxLineBytes = 16 * 1024
+	)
 	offset := st.Size() - maxRead
 	if offset < 0 {
 		offset = 0
 	}
-	if _, err := f.Seek(offset, 0); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), maxRead)
-	var lines []string
-	first := offset > 0
-	for sc.Scan() {
-		if first {
-			first = false // 从中间开始读时第一行可能不完整
+	data, err := io.ReadAll(io.LimitReader(f, maxRead))
+	if err != nil {
+		return nil, err
+	}
+	if offset > 0 {
+		// 从中间开始读时第一行可能不完整，跳到第一个换行之后
+		idx := bytes.IndexByte(data, '\n')
+		if idx < 0 {
+			return []string{}, nil
+		}
+		data = data[idx+1:]
+	}
+	data = bytes.TrimSuffix(data, []byte{'\n'})
+	if len(data) == 0 {
+		return []string{}, nil
+	}
+	rawLines := bytes.Split(data, []byte{'\n'})
+	if len(rawLines) > n {
+		rawLines = rawLines[len(rawLines)-n:]
+	}
+	lines := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		raw = bytes.TrimSuffix(raw, []byte{'\r'})
+		if len(raw) > maxLineBytes {
+			s := strings.ToValidUTF8(string(raw[:maxLineBytes]), "") + "…[单行过长已截断]"
+			lines = append(lines, filelog.StripANSI(s))
 			continue
 		}
-		lines = append(lines, filelog.StripANSI(sc.Text()))
-		if len(lines) > n {
-			lines = lines[1:]
-		}
+		lines = append(lines, filelog.StripANSI(string(raw)))
 	}
-	if lines == nil {
-		lines = []string{}
-	}
-	return lines, sc.Err()
+	return lines, nil
 }
 
 // findAny 按名字查找插件（包括未开启、配置有误的）

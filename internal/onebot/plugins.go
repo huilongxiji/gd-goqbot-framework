@@ -215,12 +215,27 @@ func (c *Caller) BuiltinActions() []string {
 	return append([]string(nil), builtinActionNames...)
 }
 
+// maxLoggedParamsBytes 单条动作请求写入本地日志时的 params 最大字节数
+const maxLoggedParamsBytes = 4096
+
+// sanitizeParamsForLog 文件日志里的动作参数脱敏与限长：省略内联 base64:// 内容并截断超长参数，防止大文件写爆日志
+func sanitizeParamsForLog(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	s := inlineBase64.ReplaceAllString(raw, "base64://[已省略]")
+	if len(s) > maxLoggedParamsBytes {
+		s = strings.ToValidUTF8(s[:maxLoggedParamsBytes], "") + "…[已截断]"
+	}
+	return s
+}
+
 // RunAction 实现 plugins.ActionRunner：以插件身份执行一个内置动作。
 // 插件发起的 call_plugin 不能调用敏感能力（插件调用其他插件的敏感能力要走注册表的授权）。
 func (c *Caller) RunAction(plugin, action string, params json.RawMessage) plugins.ActionResult {
 	if filelog.Enabled() && !c.isPluginAction(action) {
 		filelog.WriteFile([]byte(filelog.FormatInfo(fmt.Sprintf(
-			"[onebot] action=%s params=%s source=plugin:%s", action, string(params), plugin,
+			"[onebot] action=%s params=%s source=plugin:%s", action, sanitizeParamsForLog(string(params)), plugin,
 		))))
 	}
 	ret := c.callScoped(action, gjson.ParseBytes(params), requestScope{plugin: plugin})

@@ -43,11 +43,13 @@ type Client struct {
 	mu         sync.RWMutex        // 保护下列可变字段
 	botName    string              // READY 后的机器人用户名
 	ready      bool                // 是否已完成 READY
-	wsClient   websocket.WebSocket // 当前存活的 WS 连接（供 onIPReject 关闭）
+	wsClient   websocket.WebSocket // 当前存活的 WS 连接（供 onIPReject / Stop 关闭）
 	ipRejected bool                // stop 策略：永久停止重连
+	halted     bool                // 鉴权被永久拒绝（封禁/下架）时停止重连
 	lastIPLog  time.Time           // 日志节流：避免 retry 下刷屏
 	gw         gatewayInfo         // 最近一次查到的接入点信息，连上时汇总显示
 	lostAt     time.Time           // 连接断开的时间，恢复后用来显示中断了多久
+	wg         sync.WaitGroup      // 等待后台连接协程退出
 }
 
 // isScheduledReconnect QQ 定期要求换连接（op 7 Reconnect，code 9000），属于正常现象，之后会恢复会话
@@ -121,10 +123,14 @@ func (c *Client) Fatal() <-chan struct{} {
 	return c.fatalCh
 }
 
-// Start 启动 QQ 连接（非阻塞）
+// Start 启动 QQ 连接（真正非阻塞：鉴权刷新与重试均在后台进行，不阻塞主程序、信号监听与 WebUI 启动）
 func (c *Client) Start(ctx context.Context) error {
 	if c.cfg.Disabled || c.cfg.AppID == "" || c.cfg.AppSecret() == "" {
 		filelog.Warnf("[qq] 没有填写 qq.app_id / qq.client_secret（或 qq.disabled 为 true），不连接 QQ")
+		return nil
+	}
+	if c.cfg.AppID == "your_app_id" || c.cfg.AppSecret() == "your_secret" {
+		filelog.Warnf("[qq] qq.app_id / qq.client_secret 仍是模板占位值，请修改为真实凭据后重启（当前不连接 QQ）")
 		return nil
 	}
 
@@ -134,29 +140,9 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 	tokenSource := token.NewQQBotTokenSource(credentials)
 	runCtx, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
 	c.cancel = cancel
-
-	onFatal := func(e error) { c.onIPReject("token-refresh", e) }
-	for {
-		err := token.StartRefreshAccessToken(runCtx, tokenSource, onFatal)
-		if err == nil {
-			break
-		}
-		if !errs.IsIPWhitelistRejected(err) {
-			cancel()
-			return err
-		}
-		c.onIPReject("token-init", err)
-		if c.action != "retry" {
-			// stop/exit 已由 onIPReject 处理，进程继续（exit 靠 fatalCh 让 main 退出）
-			return nil
-		}
-		select {
-		case <-runCtx.Done():
-			return nil
-		case <-time.After(c.retryInterval):
-		}
-	}
+	c.mu.Unlock()
 
 	var api openapi.OpenAPI
 	if c.cfg.Sandbox {
@@ -196,8 +182,48 @@ func (c *Client) Start(ctx context.Context) error {
 	log.Printf("[qq] 正在连接 QQ（分片 %d/%d）...", c.cfg.ShardID+1, c.cfg.ShardCount)
 
 	websocket.OnResumed = c.onResumed
-	go c.runShard(runCtx, api, tokenSource, intent)
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.run(runCtx, api, tokenSource, intent)
+	}()
 	return nil
+}
+
+// run 先完成初始 AccessToken 获取并启动后台刷新，随后进入分片连接循环
+func (c *Client) run(ctx context.Context, api openapi.OpenAPI, tokenSource oauth2.TokenSource, intent dto.Intent) {
+	onFatal := func(e error) { c.onIPReject("token-refresh", e) }
+	tokenWait := gatewayRetryMin
+	for {
+		if ctx.Err() != nil || c.isStopped() {
+			return
+		}
+		err := token.StartRefreshAccessToken(ctx, tokenSource, onFatal)
+		if err == nil {
+			break
+		}
+		if errs.IsIPWhitelistRejected(err) {
+			c.onIPReject("token-init", err)
+			if c.action != "retry" {
+				// stop/exit 已由 onIPReject 处理（exit 靠 fatalCh 让 main 优雅退出）
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(c.retryInterval):
+			}
+			continue
+		}
+		filelog.Errorf("[qq] 获取 AccessToken 失败，%d 秒后重试（请检查网络或 app_id / client_secret）: %v", int(tokenWait/time.Second), err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(tokenWait):
+		}
+		tokenWait = min(tokenWait*2, gatewayRetryMax)
+	}
+	c.runShard(ctx, api, tokenSource, intent)
 }
 
 // onIPReject 处理 IP 白名单拒绝(11298)：打日志并按策略 stop/retry/exit 处置。
@@ -238,35 +264,49 @@ func (c *Client) onIPReject(where string, err error) {
 	case "exit":
 		c.mu.Lock()
 		c.ipRejected = true
+		cancel := c.cancel
 		c.mu.Unlock()
-		if c.cancel != nil {
-			c.cancel()
+		if cancel != nil {
+			cancel()
 		}
 		c.fatalOnce.Do(func() { close(c.fatalCh) })
 		filelog.Errorf("[qq] 策略为 exit，即将关闭框架")
 	default: // stop
 		c.mu.Lock()
 		c.ipRejected = true
+		cancel := c.cancel
 		c.mu.Unlock()
-		if c.cancel != nil {
-			c.cancel()
+		if cancel != nil {
+			cancel()
 		}
 		filelog.Errorf("[qq] 已停止 QQ 上游连接与重连（策略=stop），OneBot 下游保持；加白名单后请重启")
 	}
 }
 
-// isIPRejected 是否已按 stop/exit 永久停连
-func (c *Client) isIPRejected() bool {
+// isStopped 是否已永久停止重连（IP 白名单 stop/exit 或账号被封禁/下架）
+func (c *Client) isStopped() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.ipRejected
+	return c.ipRejected || c.halted
 }
 
-// Stop 停止 QQ 连接
+// Stop 停止 QQ 连接：取消上下文、主动断开存活的 WS 连接并等待后台协程完全退出
 func (c *Client) Stop() {
-	if c.cancel != nil {
-		c.cancel()
+	c.mu.Lock()
+	cancel := c.cancel
+	ws := c.wsClient
+	c.wsClient = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	if ws != nil {
+		func() {
+			defer func() { _ = recover() }()
+			ws.Close()
+		}()
+	}
+	c.wg.Wait()
 }
 
 // autoAckInteraction 异步回执互动事件（code=0 表示已收到），
@@ -449,7 +489,7 @@ func (c *Client) runShard(ctx context.Context, api openapi.OpenAPI, ts oauth2.To
 	gatewayWait := gatewayRetryMin
 
 	for {
-		if ctx.Err() != nil || c.isIPRejected() {
+		if ctx.Err() != nil || c.isStopped() {
 			return
 		}
 
@@ -505,8 +545,8 @@ func (c *Client) runShard(ctx context.Context, api openapi.OpenAPI, ts oauth2.To
 			session.URL = wsAP.URL
 		}
 
-		c.connectOnce(&session)
-		if ctx.Err() != nil || c.isIPRejected() {
+		c.connectOnce(ctx, &session)
+		if ctx.Err() != nil || c.isStopped() {
 			return
 		}
 		wait := 3 * time.Second
@@ -534,7 +574,7 @@ const (
 )
 
 // connectOnce 执行一次连接生命周期，结束后由 runShard 决定是否重连
-func (c *Client) connectOnce(session *dto.Session) {
+func (c *Client) connectOnce(ctx context.Context, session *dto.Session) {
 	defer func() {
 		if r := recover(); r != nil {
 			filelog.Errorf("[qq] 连接过程中发生 panic: %v", r)
@@ -545,11 +585,18 @@ func (c *Client) connectOnce(session *dto.Session) {
 	}()
 	wsClient := websocket.ClientImpl.New(*session)
 	if err := wsClient.Connect(); err != nil {
-		filelog.Errorf("[qq] 连接失败: %v", err)
+		if ctx.Err() == nil {
+			filelog.Errorf("[qq] 连接失败: %v", err)
+		}
 		return
 	}
-	// 仅在连接成功后登记，避免 Close 时 conn 为空 panic
+	// 仅在连接成功后登记；若期间已收到退出信号则立即关闭返回，避免泄漏存活连接
 	c.mu.Lock()
+	if ctx.Err() != nil || c.ipRejected || c.halted {
+		c.mu.Unlock()
+		wsClient.Close()
+		return
+	}
 	c.wsClient = wsClient
 	c.mu.Unlock()
 	var err error
@@ -560,9 +607,13 @@ func (c *Client) connectOnce(session *dto.Session) {
 	}
 	if err != nil {
 		filelog.Errorf("[qq] 发送鉴权或恢复会话请求失败: %v", err)
+		wsClient.Close()
 		return
 	}
 	if err = wsClient.Listening(); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		c.mu.Lock()
 		c.lostAt = time.Now()
 		c.mu.Unlock()
@@ -584,6 +635,13 @@ func (c *Client) connectOnce(session *dto.Session) {
 			filelog.Errorf("[qq] 无法重新鉴权（可能被封禁/下架），停止该分片重连")
 			cur.ID = ""
 			cur.LastSeq = 0
+			c.mu.Lock()
+			c.halted = true
+			cancel := c.cancel
+			c.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
 		}
 		*session = *cur
 	}

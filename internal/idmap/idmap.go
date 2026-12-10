@@ -173,17 +173,18 @@ type Store struct {
 	groupBoost  sync.Map // string(group_openid) -> bool：机器人开发者在这个群是群主或管理员
 	activeCount sync.Map // string("g:"/"c:" + openid) -> *activeEntry：今天已发的主动消息条数（仅内存）
 
-	db *bolt.DB // nil = 纯内存模式
-	opt Options // 持久化模式的清理设置
+	db  *bolt.DB // nil = 纯内存模式
+	opt Options  // 持久化模式的清理设置
 
 	statsMu    sync.Mutex     // 保护 statsCache
 	statsAt    time.Time      // statsCache 的计算时间
 	statsCache map[string]any // Stats 的结果缓存 30 秒（数条数要遍历整个 bucket）
 
-	stopOnce sync.Once     // 保证 janitor 仅停止一次
-	stopCh   chan struct{} // 关闭时通知 janitor 退出
-	kick     chan struct{} // 新增条目达到 sweepEvery 时通知 janitor 提前清理
-	inserts  atomic.Int64  // 上次清理以来新增的条目数（近似值）
+	stopOnce    sync.Once     // 保证 janitor 仅停止一次
+	stopCh      chan struct{} // 关闭时通知 janitor 退出
+	janitorDone chan struct{} // janitor 已退出信号，Close 等其结束后再关 db
+	kick        chan struct{} // 新增条目达到 sweepEvery 时通知 janitor 提前清理
+	inserts     atomic.Int64  // 上次清理以来新增的条目数（近似值）
 }
 
 // noteInsert 记一条新增条目，攒够 sweepEvery 条时让 janitor 提前清理
@@ -200,7 +201,7 @@ func (s *Store) noteInsert() {
 
 // New 创建纯内存映射存储（不持久化）
 func New() *Store {
-	s := &Store{stopCh: make(chan struct{}), kick: make(chan struct{}, 1)}
+	s := &Store{stopCh: make(chan struct{}), janitorDone: make(chan struct{}), kick: make(chan struct{}, 1)}
 	s.startJanitor()
 	return s
 }
@@ -229,7 +230,7 @@ func Open(path string, opts ...Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, opt: opt, stopCh: make(chan struct{}), kick: make(chan struct{}, 1)}
+	s := &Store{db: db, opt: opt, stopCh: make(chan struct{}), janitorDone: make(chan struct{}), kick: make(chan struct{}, 1)}
 	// 启动时先按设置清理一遍；空出来的空间很多时整理文件，让它真正变小
 	s.indexOldMsgMeta()
 	s.pruneDB(time.Now())
@@ -372,13 +373,16 @@ func (s *Store) Stats() map[string]any {
 	return out
 }
 
-// Close 停止后台清理并关闭底层 db（纯内存模式仅停止 janitor）
+// Close 停止后台清理（等待其完全退出）并关闭底层 db（纯内存模式仅停止 janitor）
 func (s *Store) Close() error {
 	s.stopOnce.Do(func() {
 		if s.stopCh != nil {
 			close(s.stopCh)
 		}
 	})
+	if s.janitorDone != nil {
+		<-s.janitorDone
+	}
 	if s.db != nil {
 		return s.db.Close()
 	}
@@ -863,6 +867,7 @@ func (s *Store) DeleteMediaImage(imageID string) {
 // startJanitor 启动后台清理协程，周期性回收具有时效性的内存条目。
 func (s *Store) startJanitor() {
 	go func() {
+		defer close(s.janitorDone)
 		t := time.NewTicker(janitorInterval)
 		defer t.Stop()
 		lastPrune := time.Now()

@@ -85,7 +85,7 @@ type QQBotCredentials struct {
 // QQBotTokenSource QQ机器人token source
 type QQBotTokenSource struct {
 	credentials *QQBotCredentials
-	cachedToken atomic.Value
+	cachedToken atomic.Pointer[oauth2.Token]
 	sg          singleflight.Group
 }
 
@@ -96,25 +96,32 @@ func NewQQBotTokenSource(credentials *QQBotCredentials) oauth2.TokenSource {
 	}
 }
 
+// InvalidateToken 使当前缓存的 token 立即失效（如收到 WS 4004 鉴权失败时强制下次 Token() 重新拉取）
+func InvalidateToken(ts oauth2.TokenSource) {
+	if q, ok := ts.(*QQBotTokenSource); ok && q != nil {
+		q.cachedToken.Store(nil)
+	}
+}
+
 // Token 获取access token
 func (w *QQBotTokenSource) Token() (*oauth2.Token, error) {
-	rawToken := w.cachedToken.Load()
-	if rawToken != nil && rawToken.(*oauth2.Token).Valid() {
-		token, ok := rawToken.(*oauth2.Token)
-		if ok && token.Valid() {
-			return token, nil
-		}
+	if token := w.cachedToken.Load(); token != nil && token.Valid() {
+		return token, nil
 	}
 	// 获取新的access rawToken
 	newToken, err, shard := w.sg.Do("retrieve access rawToken", func() (interface{}, error) {
+		if token := w.cachedToken.Load(); token != nil && token.Valid() {
+			return token, nil
+		}
 		return w.getNewToken()
 	})
 	log.Debugf("shared flight:%v", shard)
 	if err != nil {
 		return nil, err
 	}
-	w.cachedToken.Store(newToken)
-	return newToken.(*oauth2.Token), nil
+	tk := newToken.(*oauth2.Token)
+	w.cachedToken.Store(tk)
+	return tk, nil
 }
 
 func (w *QQBotTokenSource) getNewToken() (*oauth2.Token, error) {
@@ -234,10 +241,6 @@ func StartRefreshAccessToken(ctx context.Context, tokenSource oauth2.TokenSource
 	return nil
 }
 
-var (
-	r = rand.New(rand.NewSource(time.Now().Unix()))
-)
-
 // getRefreshSec 为token刷新保留提前量。避免由于网络延迟等原因导致的token刷新不及时。
 func getRefreshMilliSec(tokenTTLSec int64) int64 {
 	refreshMilliSec := tokenTTLSec * 1000
@@ -247,9 +250,9 @@ func getRefreshMilliSec(tokenTTLSec int64) int64 {
 	refreshMilliSec -= defaultExpiryDeltaMillSec
 	// 随机化，避免所有机器人都同时获取access_token
 	if refreshMilliSec > randTimeUpperLimitMilliSec {
-		rand := r.Int63n(randTimeUpperLimitMilliSec)
-		log.Debugf("rand:%d", rand)
-		refreshMilliSec -= rand
+		jitter := rand.Int63n(randTimeUpperLimitMilliSec)
+		log.Debugf("rand:%d", jitter)
+		refreshMilliSec -= jitter
 	}
 	return refreshMilliSec
 }
