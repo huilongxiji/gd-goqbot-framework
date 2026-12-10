@@ -1347,7 +1347,7 @@ func (c *Converter) FriendAdd(data *dto.WSC2CFriendData) {
 	}
 	// 官方允许用 FRIEND_ADD 的外层事件 id 作被动 event_id 回复（如加好友欢迎语）
 	c.ids.StoreLazyC2CEvent(data.OpenID, data.EventID)
-	c.pushNotice(map[string]any{
+	ev := map[string]any{
 		"post_type":   "notice",
 		"notice_type": "friend_add",
 		"time":        tsToUnix(data.Timestamp),
@@ -1356,7 +1356,10 @@ func (c *Converter) FriendAdd(data *dto.WSC2CFriendData) {
 		"user_openid": data.OpenID,
 		"scene":       int64(data.Scene),
 		"scene_param": data.SceneParam,
-	})
+		"short_code":  data.ShortCode,
+	}
+	addUnionOpenID(ev, (*dto.C2CFriendData)(data).UnionOpenIDOf())
+	c.pushNotice(ev)
 }
 
 // FriendDel 用户删除机器人好友 -> notice/friend_decrease（自定义）
@@ -1364,14 +1367,16 @@ func (c *Converter) FriendDel(data *dto.WSC2CFriendData) {
 	if data == nil {
 		return
 	}
-	c.pushNotice(map[string]any{
+	ev := map[string]any{
 		"post_type":   "notice",
 		"notice_type": "friend_decrease",
 		"time":        tsToUnix(data.Timestamp),
 		"self_id":     c.selfID(),
 		"user_id":     c.ids.ID(data.OpenID),
 		"user_openid": data.OpenID,
-	})
+	}
+	addUnionOpenID(ev, (*dto.C2CFriendData)(data).UnionOpenIDOf())
+	c.pushNotice(ev)
 }
 
 // C2CMsgReject 用户关闭 C2C 主动消息推送 -> notice/c2c_msg_reject（自定义）

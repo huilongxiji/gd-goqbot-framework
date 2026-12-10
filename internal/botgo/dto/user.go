@@ -6,6 +6,7 @@ type User struct {
 	Username         string `json:"username"`
 	Avatar           string `json:"avatar"`
 	Bot              bool   `json:"bot"`
+	UserOpenID       string `json:"user_openid,omitempty"`   // 用户 openid（单聊 author）
 	MemberOpenID     string `json:"member_openid,omitempty"` // 群成员 openid（群消息 author）
 	MemberRole       string `json:"member_role,omitempty"`   // 群成员角色 owner/admin/member
 	MemberNickname   string `json:"member_nickname,omitempty"` // 群内昵称（群消息 author）
