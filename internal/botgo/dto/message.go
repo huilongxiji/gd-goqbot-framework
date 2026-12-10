@@ -1,5 +1,7 @@
 package dto
 
+import "encoding/json"
+
 // Message 消息结构体定义
 type Message struct {
 	// 消息ID
@@ -53,6 +55,9 @@ type Message struct {
 	QQMessageType int `json:"message_type,omitempty"`
 	// 引用消息元素（最近N条消息正文等），仅在 message_type=103 等场景出现
 	MsgElements []*MsgElement `json:"msg_elements,omitempty"`
+	// 结构化卡片消息（用户分享的链接、小程序、位置、名片、群相册等）：
+	// {prompt, ark_type, ark_name, fields}，原样保留，转成 OneBot json 段和事件的 ark_data 字段
+	ArkData json.RawMessage `json:"ark_data,omitempty"`
 }
 
 // MsgElement 引用消息元素（QQ message_type=103 的 msg_elements 项）
@@ -89,12 +94,14 @@ type EmbedField struct {
 
 // MessageAttachment 附件定义
 type MessageAttachment struct {
-	URL         string `json:"url,omitempty"`
-	FileName    string `json:"filename,omitempty"`
-	Height      int    `json:"height,omitempty"`
-	Size        int    `json:"size,omitempty"`
-	Width       int    `json:"width,omitempty"`
-	ContentType string `json:"content_type,omitempty"` // voice:语音, image/xxx: 图片 video/xxx: 视频
+	URL          string `json:"url,omitempty"`
+	FileName     string `json:"filename,omitempty"`
+	Height       int    `json:"height,omitempty"`
+	Size         int    `json:"size,omitempty"`
+	Width        int    `json:"width,omitempty"`
+	ContentType  string `json:"content_type,omitempty"`   // voice:语音, image/xxx: 图片 video/xxx: 视频
+	VoiceWavURL  string `json:"voice_wav_url,omitempty"`  // 语音：官方把 SILK 转好的 WAV 地址（浏览器、播放器能直接播放）
+	AsrReferText string `json:"asr_refer_text,omitempty"` // 语音：官方的语音识别参考文字
 }
 
 // MessageReactionUsers 消息表情表态用户列表

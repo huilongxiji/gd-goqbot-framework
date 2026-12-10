@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/tidwall/gjson"
 	"goqbot/internal/botgo/dto"
 	"goqbot/internal/botgo/dto/keyboard"
+	"goqbot/internal/botgo/errs"
 
 	"goqbot/internal/filelog"
 	"goqbot/internal/idmap"
@@ -1974,12 +1976,61 @@ func (c *Caller) deleteMsg(params gjson.Result) map[string]any {
 	} else {
 		err = sender.RetractC2C(ctx, meta.UserOpenID, meta.MsgID)
 	}
-	c.logBoxed("撤回 · delete_msg", "delete_msg", params, start, err,
-		[2]string{"内容", fmt.Sprintf("message_id=%d QQ=%s", mid, midEllipsis(meta.MsgID, 14, 8))})
+	row := [2]string{"内容", fmt.Sprintf("message_id=%d QQ=%s", mid, midEllipsis(meta.MsgID, 14, 8))}
 	if err != nil {
-		return failed(1500, err.Error())
+		code := qqErrCode(err)
+		if code == 40064010 {
+			// 机器人自己之前已经撤回过：结果就是消息已撤回，按成功返回
+			c.logBoxed("撤回 · delete_msg", "delete_msg", params, start, nil, row, [2]string{"说明", "这条消息之前已经撤回过（QQ 40064010），按成功处理"})
+			return ok(map[string]any{"already_recalled": true})
+		}
+		retcode, reason := recallFailure(code)
+		if reason == "" {
+			c.logBoxed("撤回 · delete_msg", "delete_msg", params, start, err, row)
+			return failed(retcode, err.Error())
+		}
+		c.logBoxed("撤回 · delete_msg", "delete_msg", params, start, err, row, [2]string{"原因", reason})
+		return failed(retcode, fmt.Sprintf("撤回失败：%s（QQ 错误码 %d）", reason, code))
 	}
+	c.logBoxed("撤回 · delete_msg", "delete_msg", params, start, nil, row)
 	return ok(map[string]any{})
+}
+
+// recallFailure 撤回失败时，按 QQ 错误码给出 OneBot retcode 和中文原因；不认识的错误码 reason 为空。
+// 错误码来自官方「撤回群聊消息」「撤回单聊消息」接口文档。
+func recallFailure(code int) (retcode int, reason string) {
+	switch code {
+	case 40064009:
+		return 1500, "这条消息已经被其他成员撤回了"
+	case 40064004:
+		return 1500, "消息发出已超过 2 分钟，不能再撤回"
+	case 40062003:
+		return 1403, "没有权限：机器人不是群管理员，或者要撤回的是群主 / 管理员的消息"
+	case 40061002:
+		return 1400, "message_id 无效"
+	case 40061001:
+		return 1400, "请求参数无效"
+	case 306009:
+		return 1400, "用户 openid 无效"
+	case 50065001:
+		return 1500, "QQ 服务端撤回失败，请稍后再试"
+	}
+	return 1500, ""
+}
+
+// qqErrCode 取出 QQ 开放平台返回内容里的业务错误码（err_code / code），取不到时返回 0
+func qqErrCode(err error) int {
+	var e *errs.Err
+	if !errors.As(err, &e) {
+		return 0
+	}
+	body := gjson.Parse(e.Text())
+	for _, k := range []string{"err_code", "code"} {
+		if v := body.Get(k).Int(); v != 0 {
+			return int(v)
+		}
+	}
+	return 0
 }
 
 // cqRE 匹配 CQ 码段 [CQ:type,k=v,...]，用于解析 CQ 字符串形式的消息。
@@ -2005,7 +2056,8 @@ func (c *Caller) atTag(qq, name string, private bool) (string, *SendNote) {
 		if private {
 			return "", note(false, "私聊不支持艾特全体成员，已去掉")
 		}
-		return "", note(true, "暂不支持艾特全体成员，已去掉")
+		// 官方：群文字消息和 markdown 消息都支持；机器人要是群管理员，每个群每天只能发 1 次
+		return qqAtEveryone, nil
 	}
 	id, err := strconv.ParseInt(qq, 10, 64)
 	if err != nil || id <= 0 {
@@ -2027,8 +2079,12 @@ func (c *Caller) atTag(qq, name string, private bool) (string, *SendNote) {
 	return `<qqbot-at-user id="` + openid + `" />`, nil
 }
 
+// qqAtEveryone QQ 官方「@全体成员」的写法（群文字消息和 markdown 消息都能用）
+const qqAtEveryone = "<qqbot-at-everyone />"
+
 // convertMarkdownAt 处理 markdown 正文里的艾特：
 // 群聊里把 CQ 艾特码和填了数字 ID 的写法换成 <qqbot-at-user id="openid" />，已经是 openid 的保持不变；
+// [CQ:at,qq=all] 和旧写法 <@all> / <@everyone> 换成 <qqbot-at-everyone />；
 // 私聊不支持艾特，所有艾特写法都去掉（CQ 码带 name 时改成文字「@name」）
 func (c *Caller) convertMarkdownAt(content string, private bool) (string, []SendNote) {
 	var notes []SendNote
@@ -2047,9 +2103,12 @@ func (c *Caller) convertMarkdownAt(content string, private bool) (string, []Send
 			notes = append(notes, SendNote{Title: "at", Content: "私聊不支持艾特，已去掉 markdown 里的 " + m})
 			return ""
 		}
+		if strings.EqualFold(sub[3], "all") || strings.EqualFold(sub[3], "everyone") {
+			return qqAtEveryone // 旧写法的 @全体成员
+		}
 		id := sub[2] + sub[3]
 		if id == "" || !isSmallDigits(id) {
-			return m // openid 或 @全体成员，原样保留
+			return m // openid 或 <qqbot-at-everyone />，原样保留
 		}
 		tag, n := c.atTag(id, "", false)
 		if n != nil {

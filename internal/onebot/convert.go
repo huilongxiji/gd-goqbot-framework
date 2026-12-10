@@ -4,6 +4,7 @@
 package onebot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -648,7 +649,20 @@ func (c *Converter) buildSegments(data *dto.Message) (Message, string) {
 			}
 			raw.WriteString("]")
 		} else {
-			segs = append(segs, Segment{Type: typ, Data: map[string]any{"url": url, "file": url}})
+			segData := map[string]any{"url": url, "file": url}
+			if typ == "record" {
+				// 官方另给了转好的 WAV 地址和语音识别文字，原样透传（字段名同官方）
+				if wav := att.VoiceWavURL; wav != "" {
+					if !strings.HasPrefix(wav, "http://") && !strings.HasPrefix(wav, "https://") {
+						wav = "https://" + wav
+					}
+					segData["voice_wav_url"] = wav
+				}
+				if att.AsrReferText != "" {
+					segData["asr_refer_text"] = att.AsrReferText
+				}
+			}
+			segs = append(segs, Segment{Type: typ, Data: segData})
 			raw.WriteString("[CQ:")
 			raw.WriteString(typ)
 			raw.WriteString(",file=")
@@ -657,7 +671,56 @@ func (c *Converter) buildSegments(data *dto.Message) (Message, string) {
 		}
 	}
 
+	// 卡片消息：官方在 content 里另写了一段「[卡片消息] …」文字（上面已作为文字段保留），
+	// 这里再给一个 OneBot 标准的 json 段（同 NapCat / go-cqhttp），data 是卡片原始 JSON
+	if ark := arkDataOf(data); ark != nil {
+		segs = append(segs, Segment{Type: "json", Data: map[string]any{"data": string(ark)}})
+		raw.WriteString("[CQ:json,data=")
+		raw.WriteString(cqParamEscape(string(ark))) // JSON 里有逗号，要按参数值转义
+		raw.WriteString("]")
+	}
+
 	return segs, raw.String()
+}
+
+// arkDataOf 消息里的卡片数据（ark_data），没有时返回 nil
+func arkDataOf(data *dto.Message) json.RawMessage {
+	if data == nil {
+		return nil
+	}
+	ark := bytes.TrimSpace(data.ArkData)
+	if len(ark) == 0 || ark[0] != '{' {
+		return nil
+	}
+	return json.RawMessage(ark)
+}
+
+// arkBrief 卡片的一行说明（日志用）：卡片名 · 标题
+func arkBrief(ark json.RawMessage) string {
+	var a struct {
+		Prompt  string         `json:"prompt"`
+		ArkType string         `json:"ark_type"`
+		ArkName string         `json:"ark_name"`
+		Fields  map[string]any `json:"fields"`
+	}
+	if json.Unmarshal(ark, &a) != nil {
+		return "卡片"
+	}
+	name := a.ArkName
+	if name == "" {
+		name = a.ArkType
+	}
+	title, _ := a.Fields["title"].(string)
+	if title == "" {
+		title = a.Prompt
+	}
+	if name == "" {
+		name = "卡片"
+	}
+	if title == "" {
+		return name
+	}
+	return name + " · " + clip(title, 60)
 }
 
 // refIdxFromScene 从 message_scene.ext 提取 msg_idx 的引用索引令牌（REFIDX_...）。
@@ -826,6 +889,9 @@ func (c *Converter) pushGroupMessage(data *dto.Message, groupOpenID, userOpenID 
 		},
 	}
 	addUnionOpenID(ev, unionOpenIDOf(data))
+	if ark := arkDataOf(data); ark != nil {
+		ev["ark_data"] = ark // 卡片原始数据（对象），同官方事件字段
+	}
 	if rm := c.parseRecentMessages(data.MsgElements); len(rm) > 0 {
 		ev["recent_messages"] = rm
 	}
@@ -939,6 +1005,9 @@ func (c *Converter) C2C(data *dto.Message) {
 		},
 	}
 	addUnionOpenID(ev, unionOpenIDOf(data))
+	if ark := arkDataOf(data); ark != nil {
+		ev["ark_data"] = ark // 卡片原始数据（对象），同官方事件字段
+	}
 	for k, v := range c.messageCQField(raw) {
 		ev[k] = v
 	}
@@ -994,6 +1063,9 @@ func (c *Converter) logRecvMessage(scene string, sceneID int64, data *dto.Messag
 		blk.Row("内容", clip(content, 100))
 	}
 	blk.Row("段", segTypes(segs))
+	if ark := arkDataOf(data); ark != nil {
+		blk.Row("卡片", arkBrief(ark))
+	}
 	if data.QQMessageType != 0 || len(data.MsgElements) > 0 {
 		nBlocks := 0
 		if summary, ok := forwardSummaryOf(data); ok {

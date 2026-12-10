@@ -263,10 +263,14 @@ export function renderSegments(segs, ctx) {
         break;
       }
       case "record": case "voice": case "audio": {
-        const url = safeUrl(d.url) || safeUrl(d.file);
+        // QQ 原始语音是 SILK，浏览器放不了；优先用官方转好的 WAV
+        const url = safeUrl(d.voice_wav_url) || safeUrl(d.url) || safeUrl(d.file);
         parts.push(url ? h("audio", { class: "seg-audio", controls: true, preload: "none", src: url }) : h("span", { class: "seg-tag" }, "[语音]"));
+        const asr = String(d.asr_refer_text ?? "").trim();
+        if (asr) parts.push(h("p", { class: "seg-asr" }, asr));
         break;
       }
+      case "json": break; // 卡片：由 arkOf 整体渲染，这里不重复显示
       case "video": {
         const url = safeUrl(d.url) || safeUrl(d.file);
         parts.push(url ? h("video", { class: "seg-video", controls: true, preload: "metadata", src: url }) : h("span", { class: "seg-tag" }, "[视频]"));
@@ -512,10 +516,17 @@ export function onlyImages(parts) {
 
 /** 解析卡片：优先用事件里的 ark_data，没有时解析文字；不是卡片消息时返回 null */
 export function arkOf(segs, ev) {
-  if (ev?.ark_data && typeof ev.ark_data === "object") {
-    const a = ev.ark_data;
-    return { name: String(a.ark_name ?? ""), type: String(a.ark_type ?? ""), prompt: String(a.prompt ?? ""), fields: a.fields && typeof a.fields === "object" ? a.fields : {} };
+  const fromData = (a) => ({ name: String(a.ark_name ?? ""), type: String(a.ark_type ?? ""), prompt: String(a.prompt ?? ""), fields: a.fields && typeof a.fields === "object" ? a.fields : {} });
+  if (ev?.ark_data && typeof ev.ark_data === "object") return fromData(ev.ark_data);
+  // goqbot 给卡片消息加的 json 段：data 是卡片原始 JSON
+  const json = segs.find((s) => s.type === "json");
+  if (json) {
+    try {
+      const a = JSON.parse(String(json.data?.data ?? ""));
+      if (a && typeof a === "object" && (a.ark_type || a.ark_name || a.fields)) return fromData(a);
+    } catch { /* 不是卡片 JSON，按文字解析 */ }
   }
+  segs = segs.filter((s) => s.type !== "json");
   if (segs.length !== 1 || segs[0].type !== "text") return null;
   const text = String(segs[0].data?.text ?? "");
   const head = /^\[卡片消息\][ \t]*(.*)/.exec(text);

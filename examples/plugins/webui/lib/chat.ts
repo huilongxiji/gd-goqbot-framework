@@ -252,10 +252,22 @@ function arkSummary(text: string): string | undefined {
 }
 
 export function summary(segs: Segment[], quote = false): string {
-  if (segs.length === 1 && segs[0].type === "text") {
-    const ark = arkSummary(String(segs[0].data.text ?? ""));
+  // 卡片消息：goqbot 会在官方的「[卡片消息] …」文字后面再加一个 json 段，摘要只按卡片算一次
+  const plain = segs.filter((s) => s.type !== "json");
+  if (plain.length === 1 && plain[0].type === "text") {
+    const ark = arkSummary(String(plain[0].data.text ?? ""));
     if (ark) {
       return ark.slice(0, 80);
+    }
+  }
+  const json = segs.find((s) => s.type === "json");
+  if (json && plain.length === 0) {
+    try {
+      const a = JSON.parse(String(json.data.data ?? "")) as { ark_name?: string; ark_type?: string; prompt?: string; fields?: { title?: string } };
+      const title = String(a.fields?.title ?? "").trim() || String(a.prompt ?? "").replace(/^\[[^\]]*\]/, "").trim();
+      return (a.ark_type === "miniapp" ? `[QQ小程序] ${title}` : `[卡片] ${title || a.ark_name || ""}`).trim().slice(0, 80);
+    } catch {
+      return "[卡片]";
     }
   }
   const names: Record<string, string> = {
