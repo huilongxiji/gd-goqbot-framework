@@ -135,10 +135,11 @@ async def _(ctx: Ctx):
     await ctx.send(("✅ 符合预期\n" if ok else "❌ 不符合预期\n") + r.brief())
 
 
-@sec.case("收图", "引导：向机器人发送图片/视频/语音/文件，由「入站富媒体」观察器回显解析出的段")
+@sec.case("收图", "引导：向机器人发送图片/视频/语音/文件/卡片，由「入站富媒体」观察器回显解析出的段")
 async def _(ctx: Ctx):
     await ctx.send(
-        "请直接发送图片 / 视频 / 语音 / 文件（群内需 @机器人）。\n"
+        "请直接发送图片 / 视频 / 语音 / 文件，或分享一个链接、小程序、位置、名片（群内需 @机器人）。\n"
         "插件会回显入站段 type 与 data（image 应为 file=<md5>.image + url + width/height；"
-        "file 应带 name / file_size）。"
+        "file 应带 name / file_size；record 应带 voice_wav_url 和 asr_refer_text；"
+        "卡片应有 json 段，data 是卡片原始 JSON）。"
     )

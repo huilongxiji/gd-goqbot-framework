@@ -96,7 +96,7 @@ async def _(ctx: Ctx):
 
 # ---- 入站观察器：不拦截，仅在含富媒体 / forward / recent_messages 时回显 ----
 
-MEDIA_TYPES = {"image", "video", "record", "file", "forward"}
+MEDIA_TYPES = {"image", "video", "record", "file", "forward", "json"}
 
 
 def _interesting(event: MessageEvent) -> bool:

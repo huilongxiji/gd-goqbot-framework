@@ -26,7 +26,7 @@ NoneBot2 插件，按板块覆盖 goqbot 当前版本的全部 OneBot 动作、�
 | 命令 | 板块 | 覆盖内容 |
 |---|---|---|
 | `/基础测试` | 基础信息 | `get_login_info` / `get_status` / `get_version_info` / `get_gateway`（含别名）/ `get_openid` / `get_message_quota` / `get_user_info`（含别名 `get_stranger_info`）/ `get_plugin_list` / `call_plugin`（含直接调用插件注册的动作、异常入参）/ 事件扩展字段 / 元事件 / 未知动作 1404 / `_async` 后缀 |
-| `/消息测试` | 消息段 | text / at（markdown 艾特、三种数字 ID 写法、文字消息里的 at、私聊 at）/ reply（含引用机器人消息、失效引用）/ CQ 码字符串入参（含宽松写法）/ 文字段里的 CQ 码（`parse_cq_in_text`）/ 多段顺序 / 图文卡片（share / card）/ `send_msg` 自动分派 / 空消息与未知目标 |
+| `/消息测试` | 消息段 | text / at（markdown 艾特、三种数字 ID 写法、文字消息里的 at、艾特全体成员、私聊 at）/ reply（含引用机器人消息、失效引用）/ CQ 码字符串入参（含宽松写法）/ 文字段里的 CQ 码（`parse_cq_in_text`）/ 多段顺序 / 图文卡片（share / card）/ `send_msg` 自动分派 / 空消息与未知目标 |
 | `/媒体测试` | 富媒体 | 图片 base64 / URL / `file://` / 绝对路径 / >5MB 分片；图文合一；视频；语音（record / voice / audio）；文件（base64 / 路径 / URL / 大文件分片）；坏路径；入站富媒体 |
 | `/按钮测试` | Markdown 与按钮 | 原生 markdown、markdown 图片、全类型按钮（回调 / 指令 / 跳转 / 二次确认 / 权限）、按钮组、唤起相册 `anchor=1`、reply+markdown、base64 与顶层 rows 写法、模板（已废弃）、`click_limit`（已废弃） |
 | `/互动测试` | 互动回调 | `notice/interaction` → `put_interaction` 回执（可切换回执码）→ event_id 被动回复；派生 message 事件；`send_interaction_ack` 别名 |
@@ -35,7 +35,7 @@ NoneBot2 插件，按板块覆盖 goqbot 当前版本的全部 OneBot 动作、�
 | `/群管测试` | 群管理 | 群信息 / 机器人状态 / 成员列表分页 / 成员信息 / 入群申请列表与审批 / 禁言与解禁 / 禁言状态 / 全员禁言（不支持）/ 入群申请事件 |
 | `/菜单测试` | 菜单与指令面板 | `get_menu` / `set_menu`（自动备份 + 还原）/ 指令面板增删改查与关联对象 / 缺参校验 |
 | `/素材测试` | 素材管理 | `upload_media_image`（随附图片 / base64 / `file://` / URL）→ markdown 引用 `qqbot-media://` / 同内容复用与强制重传 / `get_media_image` 按文件名·sha1·image_id 查询 / `get_media_images` 分页 / `delete_media_image` / 缺参与非法格式校验 |
-| `/通知测试` | 通知与观察器 | 全部 notice 记录（含 goqbot 插件发出的 `plugin_event`）/ `get_c2c_msg_state`（含 openid 入参与别名）/ 入站观察器（富媒体段、forward、recent_messages） |
+| `/通知测试` | 通知与观察器 | 全部 notice 记录（含 goqbot 插件发出的 `plugin_event`）/ `get_c2c_msg_state`（含 openid 入参与别名）/ 入站观察器（富媒体段含语音的 WAV 地址和识别文字、卡片 json 段、forward、recent_messages） |
 | `/全部自测` | 一键自测 | 只读与预期失败类动作批量执行，输出通过表 |
 
 ## 说明

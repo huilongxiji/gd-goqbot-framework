@@ -21,15 +21,22 @@ async def _(ctx: Ctx):
     await ctx.send(md_seg(f'<qqbot-at-user id="{ctx.user_id}" /> 这条 markdown 里的艾特应该生效'))
 
 
-@sec.case("at文字", "普通文字消息里的 at 段：群文字消息不支持艾特（官方限制），标签会原样显示；at 机器人自己 / at 全体被去掉并在 goqbot 日志里说明", scene="group")
+@sec.case("at文字", "普通文字消息里的 at 段：群文字消息不支持艾特单个成员（官方限制），标签会原样显示；at 机器人自己被去掉并在 goqbot 日志里说明", scene="group")
 async def _(ctx: Ctx):
     msg = (
         MessageSegment.at(ctx.user_id)
-        + " ← 群文字消息里的艾特会原样显示成标签（官方限制）；后面的 at 机器人自己与 at 全体应被去掉："
+        + " ← 群文字消息里的艾特会原样显示成标签（官方限制）；后面的 at 机器人自己应被去掉："
         + MessageSegment.at(int(ctx.bot.self_id))
-        + MessageSegment.at("all")
     )
     await ctx.send(msg)
+
+
+@sec.case("at全体", "at qq=all 转成 <qqbot-at-everyone />：文字消息和 markdown 都支持；机器人须是群管理员，每个群每天只能发 1 次", scene="group", admin=True)
+async def _(ctx: Ctx):
+    if ctx.arg(0) == "md":
+        await ctx.send(md_seg("[CQ:at,qq=all] markdown 里的艾特全体成员测试"))
+    else:
+        await ctx.send(MessageSegment.at("all") + " 文字消息里的艾特全体成员测试")
 
 
 @sec.case("at他人", "markdown 里艾特参数里 @ 到的成员（对方需在本群发过消息，才能反查 openid）", scene="group")
