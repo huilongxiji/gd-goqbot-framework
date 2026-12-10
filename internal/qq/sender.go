@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"goqbot/internal/botgo/dto"
 	"goqbot/internal/botgo/dto/keyboard"
+	"goqbot/internal/botgo/errs"
 	"goqbot/internal/botgo/openapi"
 
 	"goqbot/internal/filelog"
@@ -131,21 +133,50 @@ func mediaFileType(k onebot.PartKind) uint64 {
 }
 
 // ensureMediaFileName 为分片上传补齐文件名。视频（file_type=2）缺扩展名时补 .mp4，
-// 否则 QQ 会按无后缀名当作普通文件下发，无法作为视频直接播放。
-func ensureMediaFileName(name string, fileType uint64) string {
+// 语音（file_type=3）缺扩展名时按内容头识别补 .silk/.amr/.wav/.mp3/.ogg/.flac/.m4a，
+// 否则 QQ 会按无后缀名当作普通文件下发，无法直接播放。
+func ensureMediaFileName(name string, fileType uint64, data []byte) string {
 	if name == "" {
 		name = "file"
 	}
-	if fileType == 2 {
-		base := name
-		if i := strings.LastIndexAny(base, `/\`); i >= 0 {
-			base = base[i+1:]
-		}
-		if !strings.Contains(base, ".") {
-			name += ".mp4"
-		}
+	base := name
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	if strings.Contains(base, ".") {
+		return name
+	}
+	switch fileType {
+	case 2:
+		name += ".mp4"
+	case 3:
+		name += voiceExt(data)
 	}
 	return name
+}
+
+// voiceExt 按内容头识别语音格式，返回扩展名；认不出时返回空（保持原名）
+func voiceExt(data []byte) string {
+	has := func(off int, sig string) bool {
+		return len(data) >= off+len(sig) && string(data[off:off+len(sig)]) == sig
+	}
+	switch {
+	case has(0, "#!SILK_V3"), has(1, "#!SILK_V3"): // QQ/微信的 silk 文件开头可能多一个 0x02
+		return ".silk"
+	case has(0, "#!AMR"):
+		return ".amr"
+	case has(0, "RIFF") && has(8, "WAVE"):
+		return ".wav"
+	case has(0, "ID3"), len(data) >= 2 && data[0] == 0xFF && data[1]&0xE0 == 0xE0:
+		return ".mp3"
+	case has(0, "OggS"):
+		return ".ogg"
+	case has(0, "fLaC"):
+		return ".flac"
+	case has(4, "ftyp"):
+		return ".m4a"
+	}
+	return ""
 }
 
 // uploadGroupImage 把图片上传为群富媒体（不立即发送），返回 file_info 供后续发送引用
@@ -173,7 +204,7 @@ func (s *sender) groupScene(groupOpenID string) uploadScene {
 
 // uploadGroupMediaChunked 群本地大文件分片上传：prepare → 并发 PUT 分片 + 逐片 finish → files(upload_id) 换 file_info
 func (s *sender) uploadGroupMediaChunked(ctx context.Context, groupOpenID string, fileType uint64, fileName string, data []byte) ([]byte, error) {
-	fileName = ensureMediaFileName(fileName, fileType)
+	fileName = ensureMediaFileName(fileName, fileType, data)
 	prep, err := s.api.PostGroupUploadPrepare(ctx, groupOpenID, &dto.RichMediaPrepareReq{
 		FileType: fileType,
 		FileName: fileName,
@@ -396,7 +427,7 @@ func (s *sender) c2cScene(userOpenID string) uploadScene {
 
 // uploadC2CMediaChunked 单聊本地大文件分片上传，流程同群聊。
 func (s *sender) uploadC2CMediaChunked(ctx context.Context, userOpenID string, fileType uint64, fileName string, data []byte) ([]byte, error) {
-	fileName = ensureMediaFileName(fileName, fileType)
+	fileName = ensureMediaFileName(fileName, fileType, data)
 	prep, err := s.api.PostC2CUploadPrepare(ctx, userOpenID, &dto.RichMediaPrepareReq{
 		FileType: fileType,
 		FileName: fileName,
@@ -1238,7 +1269,9 @@ func (s *sender) uploadRich(ctx context.Context, sc uploadScene, fileType uint64
 	filelog.Warnf("[qq] %s富媒体 file_data 直传失败，改走分片上传: %v", sc.label, err)
 	fi, cerr := sc.chunked(ctx, fileType, fileName, data)
 	if cerr != nil {
-		return nil, fmt.Errorf("file_data 直传失败: %v；分片上传回退也失败: %w", err, cerr)
+		// 直传的错误上面已经记过日志，这里返回分片上传的原始错误，保留 SDK 错误码
+		filelog.Errorf("[qq] %s富媒体分片上传回退也失败: %v", sc.label, cerr)
+		return nil, cerr
 	}
 	return fi, nil
 }
@@ -1272,8 +1305,9 @@ func uploadParts(
 ) error {
 	blockSize := int64(prep.BlockSize)
 	if blockSize <= 0 {
-		return fmt.Errorf("分片上传 block_size 非法: %d", blockSize)
+		return errs.New(errs.CodeChunkUploadInvalid, "分片上传 block_size 非法: "+strconv.FormatInt(blockSize, 10))
 	}
+	retry := newPartRetry(prep.UploadConfig)
 	conc := int(prep.UploadConfig.Concurrency)
 	if conc <= 0 {
 		conc = 1
@@ -1292,18 +1326,61 @@ func uploadParts(
 		}
 		chunk := data[start:end]
 		g.Go(func() error {
-			if err := put(gctx, part.PresignedURL, chunk); err != nil {
-				return fmt.Errorf("分片 %d PUT 失败: %w", int(part.Index), err)
+			idx := int(part.Index)
+			if err := retry.do(gctx, idx, "PUT", func() error {
+				return put(gctx, part.PresignedURL, chunk)
+			}); err != nil {
+				return err
 			}
-			return finish(gctx, &dto.RichMediaPartFinishReq{
+			fin := &dto.RichMediaPartFinishReq{
 				UploadID:  prep.UploadID,
-				PartIndex: int(part.Index),
+				PartIndex: idx,
 				BlockSize: int64(len(chunk)),
 				MD5:       md5Hex(chunk),
-			})
+			}
+			return retry.do(gctx, idx, "完成确认", func() error { return finish(gctx, fin) })
 		})
 	}
 	return g.Wait()
+}
+
+// partRetry 单个分片的重试策略，取自 prepare 返回的 upload_config：
+// retry_timeout（秒）内失败了就隔 retry_delay（秒）再试；retry_timeout 为 0 时不重试（只试一次）。
+type partRetry struct {
+	timeout time.Duration
+	delay   time.Duration
+}
+
+func newPartRetry(cfg dto.UploadConfig) partRetry {
+	r := partRetry{
+		timeout: time.Duration(cfg.RetryTimeout) * time.Second,
+		delay:   time.Duration(cfg.RetryDelay) * time.Second,
+	}
+	if r.timeout > 0 && r.delay <= 0 {
+		r.delay = time.Second
+	}
+	return r
+}
+
+// do 执行一步（PUT 或完成确认），失败时在 timeout 内按 delay 重试；最终失败返回最后一次的原始错误
+func (r partRetry) do(ctx context.Context, idx int, step string, fn func() error) error {
+	deadline := time.Now().Add(r.timeout)
+	for attempt := 1; ; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || r.timeout <= 0 || time.Now().Add(r.delay).After(deadline) {
+			filelog.Errorf("[qq] 分片 %d %s失败（共尝试 %d 次）: %v", idx, step, attempt, err)
+			return err
+		}
+		filelog.Warnf("[qq] 分片 %d %s失败，%d 秒后重试（第 %d 次）: %v", idx, step, int(r.delay/time.Second), attempt, err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(r.delay):
+		}
+	}
 }
 
 // md5Hex 返回数据的 md5 十六进制字符串
