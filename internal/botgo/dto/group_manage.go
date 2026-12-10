@@ -21,9 +21,9 @@ type GroupMemberEvent struct {
 
 // C2CManageData C2C 主动消息推送开关(C2C_MSG_REJECT/C2C_MSG_RECEIVE)事件
 type C2CManageData struct {
-	OpenID    string `json:"openid"`    // 用户 openid
-	Timestamp uint64 `json:"timestamp"` // 操作时间戳
-	EventID   string `json:"-"`         // 外层 payload 的 id，被动回复用 event_id（事件分发时注入）
+	OpenID    string    `json:"openid"`    // 用户 openid
+	Timestamp FlexInt64 `json:"timestamp"` // 操作时间戳（兼容字符串和数字）
+	EventID   string    `json:"-"`         // 外层 payload 的 id，被动回复用 event_id（事件分发时注入）
 }
 
 // GroupJoinRequestEvent 用户申请加群(GROUP_JOIN_REQUEST)事件

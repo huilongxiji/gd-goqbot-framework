@@ -1147,6 +1147,10 @@ func tsToUnix(v any) int64 {
 		return int64(t)
 	case uint64:
 		return int64(t)
+	case dto.FlexInt64:
+		if t > 0 {
+			return int64(t)
+		}
 	case json.Number:
 		if n, err := t.Int64(); err == nil {
 			return n
