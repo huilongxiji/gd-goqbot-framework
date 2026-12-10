@@ -55,7 +55,7 @@ const (
 	userMeGuildsURI uri = "/users/@me/guilds"
 	userMeDMURI     uri = "/users/@me/dms"
 
-	gatewayURI    uri = "/gateway" // nolint
+	gatewayURI    uri = "/gateway" // /gateway/bot 失败时的备用接入点
 	gatewayBotURI uri = "/gateway/bot"
 
 	audioControlURI uri = "/channels/{channel_id}/audio"

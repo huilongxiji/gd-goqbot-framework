@@ -11,6 +11,8 @@ type WebsocketAP struct {
 	URL               string            `json:"url"`
 	Shards            uint32            `json:"shards"`
 	SessionStartLimit SessionStartLimit `json:"session_start_limit"`
+	// Fallback 为 true 表示 /gateway/bot 失败、改用了 /gateway（只有 url，分片和频控是默认值）
+	Fallback bool `json:"-"`
 }
 
 // SessionStartLimit 链接频控信息

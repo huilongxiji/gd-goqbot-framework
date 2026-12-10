@@ -173,6 +173,7 @@ func (c *Client) Start(ctx context.Context) error {
 			Remaining:      ap.SessionStartLimit.Remaining,
 			ResetAfter:     ap.SessionStartLimit.ResetAfter,
 			MaxConcurrency: ap.SessionStartLimit.MaxConcurrency,
+			Fallback:       ap.Fallback,
 		}, nil
 	})
 

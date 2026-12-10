@@ -255,6 +255,7 @@ type GatewayInfo struct {
 	Remaining      uint32 // 当前剩余可建连次数
 	ResetAfter     uint32 // 距离配额重置的秒数
 	MaxConcurrency uint32 // 每 5s 允许的最大并发建连数
+	Fallback       bool   // /gateway/bot 不可用、改用了 /gateway：只有 url，其余是默认值
 }
 
 // GatewayQuerier 查询 /gateway/bot 网关频控信息，由 qq.Client 注入实现

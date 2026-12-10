@@ -846,6 +846,9 @@ func (c *Caller) oneBotGroupMember(gid int64, m GroupMember) map[string]any {
 	}
 }
 
+// joinRequestListMaxLimit 官方入群申请列表单页最大条数
+const joinRequestListMaxLimit = 50
+
 // getGroupJoinRequests 拉取入群申请列表（需群管理员）
 func (c *Caller) getGroupJoinRequests(params gjson.Result) map[string]any {
 	groupOpenID, fail := c.resolveGroupOpenID(params)
@@ -858,6 +861,9 @@ func (c *Caller) getGroupJoinRequests(params gjson.Result) map[string]any {
 	}
 	cursor := params.Get("cursor").String()
 	limit := int(params.Get("limit").Int())
+	if limit > joinRequestListMaxLimit {
+		limit = joinRequestListMaxLimit // 官方单页最多 50 条；不传或 ≤0 时用官方默认 20
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	list, err := sender.GetGroupJoinRequests(ctx, groupOpenID, cursor, limit)
@@ -999,7 +1005,7 @@ func (c *Caller) setGroupBan(params gjson.Result) map[string]any {
 }
 
 // groupMuteBatchLimit 官方设置群成员禁言接口单次最多操作的成员数
-const groupMuteBatchLimit = 10
+const groupMuteBatchLimit = 20
 
 // parseMuteItem 解析一条禁言操作：成员取 user_openid（优先）或 user_id；
 // op 可选 add / update / del，缺省时 duration>0 为 add、否则为 del；add/update 需 duration>0（秒）
@@ -1386,14 +1392,20 @@ func (c *Caller) getGateway() map[string]any {
 	if err != nil {
 		return failed(1500, err.Error())
 	}
-	return ok(map[string]any{
+	data := map[string]any{
 		"url":             info.URL,
 		"shards":          info.Shards,
 		"total":           info.Total,
 		"remaining":       info.Remaining,
 		"reset_after":     info.ResetAfter,
 		"max_concurrency": info.MaxConcurrency,
-	})
+	}
+	if info.Fallback {
+		// /gateway/bot 不可用时改用 /gateway，它只返回 url，查不到剩余连接次数
+		data["fallback"] = true
+		data["note"] = "/gateway/bot 不可用，已改用 /gateway：只有 url，分片数和频控是默认值"
+	}
+	return ok(data)
 }
 
 // logSend 渲染一条"发消息"边框块（成功绿/失败红）。reply 等 note 嵌套在段/模式与结果之间。
