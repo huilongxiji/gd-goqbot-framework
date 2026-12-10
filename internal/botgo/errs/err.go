@@ -2,6 +2,7 @@
 package errs
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -36,6 +37,8 @@ const (
 	CodeConnCloseCantIdentify = 9006
 	// CodePagerIsNil 分页器为空
 	CodePagerIsNil = 9007
+	// CodeChunkUploadInvalid 分片上传参数异常（如 prepare 返回的 block_size 非法）
+	CodeChunkUploadInvalid = 9008
 )
 
 // websocket错误码
@@ -83,9 +86,10 @@ func New(code int, text string, trace ...string) error {
 	return err
 }
 
-// Error 将错误转换为 sdk 的错误类型
+// Error 将错误转换为 sdk 的错误类型（错误被包装过也能取出原始 *Err）
 func Error(err error) *Err {
-	if e, ok := err.(*Err); ok {
+	var e *Err
+	if errors.As(err, &e) {
 		return e
 	}
 	return &Err{
@@ -112,6 +116,14 @@ func (e Err) Text() string {
 // Trace 获取错误追踪ID
 func (e Err) Trace() string {
 	return e.trace
+}
+
+// IsTokenExpired 判断是否为 AccessToken 过期或不存在（错误码 11244）
+func IsTokenExpired(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "11244")
 }
 
 // IsIPWhitelistRejected 判断是否为服务器 IP 白名单拒绝（错误码 11298）
