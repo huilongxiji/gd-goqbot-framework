@@ -86,6 +86,7 @@ const (
 // seqEntry msg_seq 计数器条目，带最近使用时间以支持空闲回收
 type seqEntry struct {
 	n    int32
+	free int32 // 不计入被动回复次数的序号个数（如单聊「输入中」状态，实测不占用次数）
 	last int64 // 最近使用时间（UnixNano），atomic 读写
 }
 
@@ -646,13 +647,24 @@ func (s *Store) fillPassive(st *PassiveState, key string) {
 	st.Available = time.Now().Before(st.ExpiresAt) && st.RepliesUsed < st.RepliesMax
 }
 
-// SeqCount 某个 msg_id / event_id 已经分配过的 msg_seq 个数（即已被动回复的次数）
+// SeqCount 某个 msg_id / event_id 已被动回复的次数：分配过的 msg_seq 个数，减去不计次数的序号
 func (s *Store) SeqCount(msgID string) int {
 	v, ok := s.seqCounter.Load(msgID)
 	if !ok {
 		return 0
 	}
-	return int(atomic.LoadInt32(&v.(*seqEntry).n))
+	e := v.(*seqEntry)
+	return int(atomic.LoadInt32(&e.n) - atomic.LoadInt32(&e.free))
+}
+
+// NextFreeSeq 取下一个 msg_seq，但不计入被动回复次数。
+// 用于单聊「输入中」状态：它要带 msg_seq 去重，实测不占用 QQ 的被动回复次数
+func (s *Store) NextFreeSeq(msgID string) uint32 {
+	seq := s.NextSeq(msgID)
+	if v, ok := s.seqCounter.Load(msgID); ok {
+		atomic.AddInt32(&v.(*seqEntry).free, 1)
+	}
+	return seq
 }
 
 // activeEntry 某个会话今天的主动消息计数

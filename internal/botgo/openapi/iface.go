@@ -91,6 +91,12 @@ type GroupManageAPI interface {
 	GroupRestrictChatSetting(ctx context.Context, groupID string) (*dto.RestrictChatSetting, error)
 	// SetGroupRestrictChat 设置群成员禁言（需群管理员）
 	SetGroupRestrictChat(ctx context.Context, groupID string, req *dto.SetRestrictChatReq) error
+	// BatchRemoveGroupMembers 群成员批量移除（白名单）
+	BatchRemoveGroupMembers(ctx context.Context, groupID string, req *dto.BatchRemoveMembersReq) (*dto.BatchRemoveMembersResp, error)
+	// GroupMemberBlacklist 群黑名单查询（白名单）
+	GroupMemberBlacklist(ctx context.Context, groupID string, pager *dto.GroupBlacklistPager) (*dto.GroupBlacklist, error)
+	// SetGroupMemberBlacklist 群黑名单操作（白名单）
+	SetGroupMemberBlacklist(ctx context.Context, groupID string, req *dto.SetGroupBlacklistReq) (*dto.SetGroupBlacklistResp, error)
 }
 
 // Base 基础能力接口

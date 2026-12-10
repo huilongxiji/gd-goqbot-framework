@@ -867,6 +867,40 @@ func (s *sender) SetGroupMute(ctx context.Context, groupOpenID string, ops []one
 	return s.api.SetGroupRestrictChat(ctx, groupOpenID, req)
 }
 
+// BatchRemoveGroupMembers 群成员批量移除（白名单），blacklist=true 时同时加入群黑名单
+func (s *sender) BatchRemoveGroupMembers(ctx context.Context, groupOpenID string, memberOpenIDs []string, blacklist bool) (*dto.BatchRemoveMembersResp, error) {
+	return s.api.BatchRemoveGroupMembers(ctx, groupOpenID, &dto.BatchRemoveMembersReq{
+		MemberOpenIDs:        memberOpenIDs,
+		AddToMemberBlacklist: blacklist,
+	})
+}
+
+// GetGroupBlacklist 群黑名单查询（白名单）
+func (s *sender) GetGroupBlacklist(ctx context.Context, groupOpenID, cursor string, limit int) (*dto.GroupBlacklist, error) {
+	return s.api.GroupMemberBlacklist(ctx, groupOpenID, &dto.GroupBlacklistPager{Cursor: cursor, Limit: limit})
+}
+
+// SetGroupBlacklist 群黑名单操作（白名单）：op=add 拉黑 / del 移出
+func (s *sender) SetGroupBlacklist(ctx context.Context, groupOpenID, op string, memberOpenIDs []string) (*dto.SetGroupBlacklistResp, error) {
+	return s.api.SetGroupMemberBlacklist(ctx, groupOpenID, &dto.SetGroupBlacklistReq{Op: op, MemberOpenIDs: memberOpenIDs})
+}
+
+// SendC2CInputNotify 单聊「对方正在输入」状态（msg_type=6，input_type 按官方文档填 1）。
+// 带被动凭证时照常分配 msg_seq 去重，但实测不占用被动回复次数，所以用 NextFreeSeq，不计入本地的已回复次数
+func (s *sender) SendC2CInputNotify(ctx context.Context, userOpenID, msgID, eventID string, seconds int) error {
+	if msgID != "" && eventID != "" {
+		msgID = "" // 与 newMsg 一致：二选一时保留 event_id
+	}
+	m := s.newMsg(dto.InputNotifyMsg, "", "", "", nil)
+	m.MsgID, m.EventID = msgID, eventID
+	if key := seqKey(msgID, eventID); key != "" {
+		m.MsgSeq = s.ids.NextFreeSeq(key)
+	}
+	m.InputNotify = &dto.InputNotify{InputType: 1, InputSecond: int32(seconds)}
+	_, err := s.api.PostC2CMessage(ctx, userOpenID, m)
+	return err
+}
+
 // ---- 自定义菜单与指令面板 ----
 
 // GetMenu 查询全局自定义菜单

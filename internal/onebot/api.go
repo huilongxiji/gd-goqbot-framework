@@ -393,6 +393,14 @@ func (c *Caller) dispatch(action string, params gjson.Result, scope requestScope
 		return c.setGroupAddRequest(params)
 	case "set_group_ban":
 		return c.setGroupBan(params)
+	case "set_group_kick", "set_group_kick_members":
+		return c.setGroupKick(params)
+	case "get_group_blacklist":
+		return c.getGroupBlacklist(params)
+	case "set_group_blacklist":
+		return c.setGroupBlacklist(params)
+	case "set_input_status":
+		return c.setInputStatus(params)
 	case "get_group_ban", "get_group_mute":
 		return c.getGroupBan(params)
 	case "set_group_whole_ban":
@@ -1006,6 +1014,260 @@ func (c *Caller) setGroupBan(params gjson.Result) map[string]any {
 
 // groupMuteBatchLimit 官方设置群成员禁言接口单次最多操作的成员数
 const groupMuteBatchLimit = 20
+
+// groupMemberBatchLimit 官方群成员批量移除、群黑名单操作单次最多操作的成员数
+const groupMemberBatchLimit = 20
+
+// groupBlacklistMaxLimit 官方群黑名单查询单页最大条数
+const groupBlacklistMaxLimit = 100
+
+// inputStatusMaxSeconds 官方单聊「输入中」状态最长持续秒数；inputStatusDefaultSeconds 不传 duration 时的默认值
+const (
+	inputStatusMaxSeconds     = 60
+	inputStatusDefaultSeconds = 10
+)
+
+// groupWhitelistFailure 白名单类群管理接口（批量移除、群黑名单）失败时的返回：
+// 11253 表示机器人还没开通这个接口，需要向 QQ 开放平台申请
+func groupWhitelistFailure(err error) map[string]any {
+	if qqErrCode(err) == 11253 {
+		return failed(1403, "该接口需要向 QQ 开放平台申请开通（白名单能力，QQ 错误码 11253）")
+	}
+	return failed(1500, err.Error())
+}
+
+// resolveUserOpenID 取单个用户 openid：优先 user_openid，其次 user_id
+func (c *Caller) resolveUserOpenID(params gjson.Result) (string, map[string]any) {
+	if oid := strings.TrimSpace(params.Get("user_openid").String()); oid != "" {
+		return oid, nil
+	}
+	uid := params.Get("user_id").Int()
+	if uid == 0 {
+		return "", failed(1400, "缺少 user_id 或 user_openid")
+	}
+	oid, found := c.ids.OpenID(uid)
+	if !found || oid == "" {
+		return "", failed(1404, "未知 user_id 或未收到过该用户消息")
+	}
+	return oid, nil
+}
+
+// resolveMemberOpenIDs 取一组成员 openid，去重并保持顺序。可以混用：
+// user_openids / member_openids（数组）、user_openid / member_openid（单个）、
+// user_ids（数组）、user_id（单个或数组，兼容 NapCat 的 set_group_kick_members）。单次最多 groupMemberBatchLimit 人
+func (c *Caller) resolveMemberOpenIDs(params gjson.Result) ([]string, map[string]any) {
+	var out []string
+	seen := map[string]bool{}
+	add := func(oid string) {
+		oid = strings.TrimSpace(oid)
+		if oid != "" && !seen[oid] {
+			seen[oid] = true
+			out = append(out, oid)
+		}
+	}
+	listOf := func(v gjson.Result) []gjson.Result {
+		if v.IsArray() {
+			return v.Array()
+		}
+		if v.Exists() {
+			return []gjson.Result{v}
+		}
+		return nil
+	}
+	for _, k := range []string{"user_openids", "member_openids", "user_openid", "member_openid"} {
+		for _, v := range listOf(params.Get(k)) {
+			add(v.String())
+		}
+	}
+	for _, k := range []string{"user_ids", "user_id"} {
+		for _, v := range listOf(params.Get(k)) {
+			uid := v.Int()
+			if uid == 0 {
+				continue
+			}
+			oid, found := c.ids.OpenID(uid)
+			if !found || oid == "" {
+				return nil, failed(1404, fmt.Sprintf("未知 user_id %d（未收到过该用户消息）", uid))
+			}
+			add(oid)
+		}
+	}
+	if len(out) == 0 {
+		return nil, failed(1400, "缺少 user_id 或 user_openid")
+	}
+	if len(out) > groupMemberBatchLimit {
+		return nil, failed(1400, fmt.Sprintf("单次最多操作 %d 人", groupMemberBatchLimit))
+	}
+	return out, nil
+}
+
+// userIDsOf 把一组 openid 转成 OneBot user_id；空列表返回空数组（不是 null）
+func (c *Caller) userIDsOf(openIDs []string) []int64 {
+	ids := make([]int64, 0, len(openIDs))
+	for _, oid := range openIDs {
+		ids = append(ids, c.ids.ID(oid))
+	}
+	return ids
+}
+
+// orEmpty nil 切片转成空切片，返回给插件时是 [] 而不是 null
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// setGroupKick 移出群成员（官方批量移除接口，白名单能力）：
+// set_group_kick（OneBot 标准，单人）和 set_group_kick_members（NapCat，多人）都走这里；
+// reject_add_request 或 add_to_member_blacklist 为 true 时同时加入群黑名单
+func (c *Caller) setGroupKick(params gjson.Result) map[string]any {
+	groupOpenID, fail := c.resolveGroupOpenID(params)
+	if fail != nil {
+		return fail
+	}
+	members, fail := c.resolveMemberOpenIDs(params)
+	if fail != nil {
+		return fail
+	}
+	sender, fail := c.requireSender()
+	if fail != nil {
+		return fail
+	}
+	blacklist := params.Get("reject_add_request").Bool() || params.Get("add_to_member_blacklist").Bool()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := sender.BatchRemoveGroupMembers(ctx, groupOpenID, members, blacklist)
+	if err != nil {
+		return groupWhitelistFailure(err)
+	}
+	return ok(map[string]any{
+		"result":                  resp.RemoveMembersResult,
+		"blacklist_fail_user_ids": c.userIDsOf(resp.AddToMemberBlacklistFailOpenIDs),
+		"blacklist_fail_openids":  orEmpty(resp.AddToMemberBlacklistFailOpenIDs),
+	})
+}
+
+// getGroupBlacklist 查询群黑名单（白名单能力）：cursor 分页，limit 默认 20、最大 100
+func (c *Caller) getGroupBlacklist(params gjson.Result) map[string]any {
+	groupOpenID, fail := c.resolveGroupOpenID(params)
+	if fail != nil {
+		return fail
+	}
+	sender, fail := c.requireSender()
+	if fail != nil {
+		return fail
+	}
+	limit := int(params.Get("limit").Int())
+	if limit > groupBlacklistMaxLimit {
+		limit = groupBlacklistMaxLimit
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	list, err := sender.GetGroupBlacklist(ctx, groupOpenID, params.Get("cursor").String(), limit)
+	if err != nil {
+		return groupWhitelistFailure(err)
+	}
+	users := make([]map[string]any, 0, len(list.Users))
+	for _, u := range list.Users {
+		if u == nil || u.MemberOpenID == "" {
+			continue
+		}
+		item := map[string]any{
+			"user_id":     c.ids.ID(u.MemberOpenID),
+			"user_openid": u.MemberOpenID,
+			"nickname":    u.Username,
+			"banned_at":   u.BannedAt,
+			"bot":         u.Bot,
+		}
+		if t, err := time.Parse(time.RFC3339, u.BannedAt); err == nil {
+			item["banned_time"] = t.Unix()
+		}
+		if u.UnionOpenID != "" {
+			item["union_openid"] = u.UnionOpenID
+		}
+		users = append(users, item)
+	}
+	return ok(map[string]any{
+		"group_id":     c.ids.ID(groupOpenID),
+		"group_openid": groupOpenID,
+		"users":        users,
+		"next_cursor":  list.NextCursor,
+	})
+}
+
+// setGroupBlacklist 群黑名单操作（白名单能力）：op=add 拉黑（官方只允许拉黑不在群里的人）/ del 移出黑名单
+func (c *Caller) setGroupBlacklist(params gjson.Result) map[string]any {
+	groupOpenID, fail := c.resolveGroupOpenID(params)
+	if fail != nil {
+		return fail
+	}
+	op := strings.ToLower(strings.TrimSpace(params.Get("op").String()))
+	if op != "add" && op != "del" {
+		return failed(1400, "op 只能是 add（拉黑）或 del（移出黑名单）")
+	}
+	members, fail := c.resolveMemberOpenIDs(params)
+	if fail != nil {
+		return fail
+	}
+	sender, fail := c.requireSender()
+	if fail != nil {
+		return fail
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := sender.SetGroupBlacklist(ctx, groupOpenID, op, members)
+	if err != nil {
+		return groupWhitelistFailure(err)
+	}
+	return ok(map[string]any{
+		"fail_user_ids": c.userIDsOf(resp.FailOpenIDs),
+		"fail_openids":  orEmpty(resp.FailOpenIDs),
+	})
+}
+
+// setInputStatus 单聊显示「对方正在输入...」（官方 msg_type=6）。
+// duration（或 input_second）为持续秒数，默认 10、最长 60；有被动凭证（最近收到的单聊消息或事件）时作为被动消息发送，
+// active=true 时不带凭证。实测不占用被动回复次数。兼容 NapCat 的 set_input_status（event_type 参数忽略）
+func (c *Caller) setInputStatus(params gjson.Result) map[string]any {
+	userOpenID, fail := c.resolveUserOpenID(params)
+	if fail != nil {
+		return fail
+	}
+	sender, fail := c.requireSender()
+	if fail != nil {
+		return fail
+	}
+	seconds := params.Get("duration").Int()
+	if !params.Get("duration").Exists() {
+		seconds = params.Get("input_second").Int()
+	}
+	if seconds <= 0 {
+		seconds = inputStatusDefaultSeconds
+	}
+	if seconds > inputStatusMaxSeconds {
+		seconds = inputStatusMaxSeconds
+	}
+	var msgID, eventID string
+	if !params.Get("active").Bool() {
+		if id, kind, found := c.ids.LazyC2C(userOpenID); found {
+			if kind == "event" {
+				eventID = id
+			} else {
+				msgID = id
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := sender.SendC2CInputNotify(ctx, userOpenID, msgID, eventID, int(seconds)); err != nil {
+		return failed(1500, err.Error())
+	}
+	return ok(map[string]any{
+		"duration": seconds,
+		"passive":  msgID != "" || eventID != "",
+	})
+}
 
 // parseMuteItem 解析一条禁言操作：成员取 user_openid（优先）或 user_id；
 // op 可选 add / update / del，缺省时 duration>0 为 add、否则为 del；add/update 需 duration>0（秒）

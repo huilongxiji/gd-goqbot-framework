@@ -188,3 +188,47 @@ type SetMemberMuteState struct {
 	MemberOpenID string `json:"member_openid"`
 	MuteExpireAt string `json:"mute_expire_at,omitempty"` // RFC3339；op=del 时可空
 }
+
+// BatchRemoveMembersReq 群成员批量移除请求（POST /v2/groups/{group_openid}/batch_remove_members，白名单能力）
+type BatchRemoveMembersReq struct {
+	MemberOpenIDs        []string `json:"member_openids"`                    // 要移除的成员 openid，单次最多 20 个
+	AddToMemberBlacklist bool     `json:"add_to_member_blacklist,omitempty"` // 移除的同时加入群黑名单
+}
+
+// BatchRemoveMembersResp 群成员批量移除结果
+type BatchRemoveMembersResp struct {
+	RemoveMembersResult             string   `json:"remove_members_result"`                // 成功时为 "success"
+	AddToMemberBlacklistFailOpenIDs []string `json:"add_to_member_blacklist_fail_openids"` // 加入黑名单失败的 openid
+}
+
+// GroupBlacklistPager 群黑名单查询分页
+type GroupBlacklistPager struct {
+	Cursor string // 分页游标，首次不传
+	Limit  int    // 单页数量，默认 20，最大 100
+}
+
+// GroupBlacklist 群黑名单查询结果（GET /v2/groups/{group_openid}/member_blacklist，白名单能力）
+type GroupBlacklist struct {
+	Users      []*BlacklistUser `json:"users"`
+	NextCursor string           `json:"next_cursor"` // 空串表示已到末页
+}
+
+// BlacklistUser 群黑名单里的用户
+type BlacklistUser struct {
+	UnionOpenID  string `json:"union_openid"`  // 跨应用统一 openid（如有）
+	MemberOpenID string `json:"member_openid"` // 用户 openid
+	Username     string `json:"username"`      // 昵称
+	BannedAt     string `json:"banned_at"`     // 拉黑时间（RFC3339）
+	Bot          bool   `json:"bot"`           // 是否机器人
+}
+
+// SetGroupBlacklistReq 群黑名单操作请求（POST /v2/groups/{group_openid}/member_blacklist，白名单能力）
+type SetGroupBlacklistReq struct {
+	Op            string   `json:"op"`             // add 拉黑（只能拉黑不在群里的人）/ del 移出黑名单
+	MemberOpenIDs []string `json:"member_openids"` // 目标 openid，单次最多 20 个
+}
+
+// SetGroupBlacklistResp 群黑名单操作结果
+type SetGroupBlacklistResp struct {
+	FailOpenIDs []string `json:"fail_openids"` // 操作失败的 openid
+}

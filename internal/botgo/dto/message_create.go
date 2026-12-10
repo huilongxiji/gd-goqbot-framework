@@ -215,8 +215,8 @@ type SettingGuide struct {
 
 // InputNotify 输入状态结构
 type InputNotify struct {
-	InputType   int   `json:"input_type,omitempty"`   // 类型 1: "对方正在输入...", 2: 取消展示"]
-	InputSecond int32 `json:"input_second,omitempty"` // 当input_type大于0时有效, 代码状态持续多长时间.
+	InputType   int   `json:"input_type,omitempty"`   // 官方文档：填 1（显示「对方正在输入...」）
+	InputSecond int32 `json:"input_second,omitempty"` // 状态持续秒数，最长 60
 }
 
 // MediaInfo 富媒体信息

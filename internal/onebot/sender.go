@@ -121,8 +121,16 @@ type MessageSender interface {
 	ApproveGroupJoinRequest(ctx context.Context, groupOpenID, memberOpenID, joinRequestID, op, rejectReason string, blacklist bool) error
 	// GetGroupMute 查询群禁言状态（需群管理员）
 	GetGroupMute(ctx context.Context, groupOpenID string) (*RestrictChatSetting, error)
-	// SetGroupMute 设置群成员禁言（需群管理员；单次最多 10 人）
+	// SetGroupMute 设置群成员禁言（需群管理员；单次最多 20 人）
 	SetGroupMute(ctx context.Context, groupOpenID string, ops []MuteOp) error
+	// BatchRemoveGroupMembers 群成员批量移除（白名单；单次最多 20 人），blacklist=true 时同时拉黑
+	BatchRemoveGroupMembers(ctx context.Context, groupOpenID string, memberOpenIDs []string, blacklist bool) (*dto.BatchRemoveMembersResp, error)
+	// GetGroupBlacklist 群黑名单查询（白名单；单页最多 100）
+	GetGroupBlacklist(ctx context.Context, groupOpenID, cursor string, limit int) (*dto.GroupBlacklist, error)
+	// SetGroupBlacklist 群黑名单操作（白名单；op=add/del，单次最多 20 人）
+	SetGroupBlacklist(ctx context.Context, groupOpenID, op string, memberOpenIDs []string) (*dto.SetGroupBlacklistResp, error)
+	// SendC2CInputNotify 单聊「对方正在输入」状态（msg_type=6），持续 seconds 秒（1-60）；msgID/eventID 为被动凭证，可空
+	SendC2CInputNotify(ctx context.Context, userOpenID, msgID, eventID string, seconds int) error
 
 	// GetMenu 查询全局自定义菜单
 	GetMenu(ctx context.Context) (*dto.MenuGetResp, error)

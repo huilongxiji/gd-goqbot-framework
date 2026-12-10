@@ -35,6 +35,8 @@ const (
 	groupJoinRequestListURI     uri = "/v2/groups/{group_id}/join_request_list"                 // 入群申请列表
 	groupApprovalJoinRequestURI uri = "/v2/groups/{group_id}/approval_join_request/{member_id}" // 入群申请审批
 	groupRestrictChatURI        uri = "/v2/groups/{group_id}/restrict_chat_setting"             // 查询/设置群禁言
+	groupBatchRemoveMembersURI  uri = "/v2/groups/{group_id}/batch_remove_members"              // 群成员批量移除
+	groupMemberBlacklistURI     uri = "/v2/groups/{group_id}/member_blacklist"                  // 查询/操作群黑名单
 
 	groupUploadPrepareURI    uri = "/v2/groups/{group_id}/upload_prepare"     // 分片上传-准备
 	groupUploadPartFinishURI uri = "/v2/groups/{group_id}/upload_part_finish" // 分片上传-单片完成

@@ -24,6 +24,7 @@ var builtinActionNames = []string{
 	"get_group_info", "get_user_info", "get_stranger_info", "get_message_quota", "get_group_bot_state", "get_group_member_info", "get_group_member_list",
 	"get_group_join_requests", "get_group_system_msg", "set_group_add_request", "set_group_ban",
 	"get_group_ban", "get_group_mute", "set_group_whole_ban", "get_c2c_msg_state", "get_friend_msg_state",
+	"set_group_kick", "set_group_kick_members", "get_group_blacklist", "set_group_blacklist", "set_input_status",
 	"get_menu", "set_menu", "get_command_panels", "get_command_panel", "create_command_panel",
 	"set_command_panel", "delete_command_panel", "set_command_panel_target",
 	"upload_media_image", "get_media_image", "get_media_images", "delete_media_image",
