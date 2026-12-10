@@ -42,7 +42,7 @@ type MessagePart struct {
 	Image    OutImage                  // PartImage
 	Media    OutMedia                  // PartVideo/PartRecord/PartFile
 	Markdown *dto.Markdown             // PartMarkdown
-	Keyboard *keyboard.MessageKeyboard // PartMarkdown 可选
+	Keyboard *keyboard.MessageKeyboard // PartMarkdown 自带的按钮（可选），优先于 OutMessage.Keyboard
 	Card     *dto.MessageCard          // PartCard
 }
 
@@ -59,10 +59,13 @@ type SendNote struct {
 
 // OutMessage 已解析、openid 已就绪的发送请求，Parts 保持 OneBot 段的原始顺序
 type OutMessage struct {
-	MsgID    string      // 被动回复目标 QQ msg_id，可空；用于占用被动回复窗口（群聊、私聊都是 60 分钟）
-	EventID  string      // 被动回复目标 event_id（互动事件），可空；与 MsgID 二选一，都空=主动消息
-	RefMsgID string      // 引用回复目标 QQ msg_id，可空；置入 message_reference 渲染「引用」气泡
-	IsWakeup bool        // 单聊互动召回消息：与 MsgID/EventID 互斥，仅 C2C 生效
+	MsgID    string // 被动回复目标 QQ msg_id，可空；用于占用被动回复窗口（群聊、私聊都是 60 分钟）
+	EventID  string // 被动回复目标 event_id（互动事件），可空；与 MsgID 二选一，都空=主动消息
+	RefMsgID string // 引用回复目标 QQ msg_id，可空；置入 message_reference 渲染「引用」气泡
+	IsWakeup bool   // 单聊互动召回消息：与 MsgID/EventID 互斥，仅 C2C 生效
+	// Keyboard 独立 keyboard 段解析出的消息按钮，挂在最后一条发出的消息上（文本/图片/富媒体/卡片/markdown 均可）；
+	// markdown 段自带的 keyboard 优先于它
+	Keyboard *keyboard.MessageKeyboard
 	Stream   *dto.Stream // 流式消息信息，仅 C2C 生效；非空时走独立接口 stream_messages（内容取 Parts 里的文本/markdown）
 	// StreamRemainLen 流式发送后由 sender 回填：平台返回的 remain_msg_len（剩余可写字符数），-1 表示未知
 	StreamRemainLen int

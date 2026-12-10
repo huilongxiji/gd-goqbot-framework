@@ -197,18 +197,52 @@ func (s *sender) uploadGroupMediaChunked(ctx context.Context, groupOpenID string
 	return resp.FileInfo, nil
 }
 
-// sendGroupText 发送群文本消息，返回 QQ 消息 id。
-// 被动 msgID 占用被动回复窗口；refMsgID 非空时置入 message_reference 渲染「引用」气泡。
-func (s *sender) sendGroupText(ctx context.Context, groupOpenID, msgID, eventID, refMsgID, content string) (string, string, error) {
-	m := &dto.MessageToCreate{
-		Content:          content,
-		MsgType:          dto.TextMsg,
+// newMsg 构造群/单聊发消息请求的公共部分。
+// 官方规定 msg_id 与 event_id 二选一：同时存在时保留 event_id（与 seqKey 的去重键一致）。
+// 官方 v2 请求体已无 timestamp 字段，这里不再填写。
+func (s *sender) newMsg(msgType dto.MessageType, msgID, eventID, refMsgID string, kb *keyboard.MessageKeyboard) *dto.MessageToCreate {
+	if msgID != "" && eventID != "" {
+		msgID = ""
+	}
+	return &dto.MessageToCreate{
+		MsgType:          msgType,
 		MsgID:            msgID,
 		EventID:          eventID,
 		MessageReference: msgReference(refMsgID),
+		Keyboard:         kb,
 		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
 	}
+}
+
+// lastSendable 返回 Parts 中最后一个会实际发出消息的段下标（空文本段不发），没有时返回 -1。
+// 独立 keyboard 段的按钮挂在这条消息上。
+func lastSendable(parts []onebot.MessagePart) int {
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i].Kind == onebot.PartText && parts[i].Text == "" {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// partKeyboard 取第 i 段要携带的按钮：markdown 段自带的 keyboard 优先，
+// 否则最后一条消息带上独立 keyboard 段的按钮。
+func partKeyboard(msg *onebot.OutMessage, i, last int) *keyboard.MessageKeyboard {
+	if p := &msg.Parts[i]; p.Kind == onebot.PartMarkdown && p.Keyboard != nil {
+		return p.Keyboard
+	}
+	if i == last {
+		return msg.Keyboard
+	}
+	return nil
+}
+
+// sendGroupText 发送群文本消息，返回 QQ 消息 id。
+// 被动 msgID 占用被动回复窗口；refMsgID 非空时置入 message_reference 渲染「引用」气泡。
+func (s *sender) sendGroupText(ctx context.Context, groupOpenID, msgID, eventID, refMsgID, content string, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.TextMsg, msgID, eventID, refMsgID, kb)
+	m.Content = content
 	resp, err := s.api.PostGroupMessage(ctx, groupOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -218,17 +252,10 @@ func (s *sender) sendGroupText(ctx context.Context, groupOpenID, msgID, eventID,
 }
 
 // sendGroupMedia 用已上传的 file_info 发送群富媒体（图片等）消息
-func (s *sender) sendGroupMedia(ctx context.Context, groupOpenID, msgID, eventID, refMsgID, content string, fileInfo []byte) (string, string, error) {
-	m := &dto.MessageToCreate{
-		Content:          content,
-		MsgType:          dto.RichMediaMsg,
-		Media:            &dto.MediaInfo{FileInfo: fileInfo},
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+func (s *sender) sendGroupMedia(ctx context.Context, groupOpenID, msgID, eventID, refMsgID, content string, fileInfo []byte, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.RichMediaMsg, msgID, eventID, refMsgID, kb)
+	m.Content = content
+	m.Media = &dto.MediaInfo{FileInfo: fileInfo}
 	resp, err := s.api.PostGroupMessage(ctx, groupOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -245,16 +272,8 @@ func (s *sender) sendGroupMarkdown(ctx context.Context, groupOpenID, msgID, even
 	if md != nil {
 		md.ForceVerifyImageResource = true
 	}
-	m := &dto.MessageToCreate{
-		MsgType:          dto.MarkdownMsg,
-		Markdown:         md,
-		Keyboard:         kb,
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+	m := s.newMsg(dto.MarkdownMsg, msgID, eventID, refMsgID, kb)
+	m.Markdown = md
 	resp, err := s.api.PostGroupMessage(ctx, groupOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -264,16 +283,9 @@ func (s *sender) sendGroupMarkdown(ctx context.Context, groupOpenID, msgID, even
 }
 
 // sendGroupCard 发送群图文卡片消息（msg_type=8），只填 card，不带 content/markdown。
-func (s *sender) sendGroupCard(ctx context.Context, groupOpenID, msgID, eventID, refMsgID string, card *dto.MessageCard) (string, string, error) {
-	m := &dto.MessageToCreate{
-		MsgType:          dto.CardMsg,
-		Card:             card,
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+func (s *sender) sendGroupCard(ctx context.Context, groupOpenID, msgID, eventID, refMsgID string, card *dto.MessageCard, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.CardMsg, msgID, eventID, refMsgID, kb)
+	m.Card = card
 	resp, err := s.api.PostGroupMessage(ctx, groupOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -294,17 +306,19 @@ func (s *sender) SendGroup(ctx context.Context, groupOpenID string, msg *onebot.
 			return "", "", err
 		}
 		// content 可空：空串经 omitempty 省略，避免纯图片下方出现空白文本气泡
-		return s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, msg.RefMsgID, text, fi)
+		return s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, msg.RefMsgID, text, fi, msg.Keyboard)
 	}
 	var lastID, lastRef string
 	ref := msg.RefMsgID // 仅首条已发消息带引用，发出后清空
-	for _, p := range msg.Parts {
+	last := lastSendable(msg.Parts)
+	for i, p := range msg.Parts {
+		kb := partKeyboard(msg, i, last)
 		switch p.Kind {
 		case onebot.PartText:
 			if p.Text == "" {
 				continue
 			}
-			id, newRef, err := s.sendGroupText(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Text)
+			id, newRef, err := s.sendGroupText(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Text, kb)
 			if err != nil {
 				return "", "", err
 			}
@@ -315,7 +329,7 @@ func (s *sender) SendGroup(ctx context.Context, groupOpenID string, msg *onebot.
 			if err != nil {
 				return "", "", err
 			}
-			id, newRef, err := s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, "", fi)
+			id, newRef, err := s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, "", fi, kb)
 			if err != nil {
 				return "", "", err
 			}
@@ -326,21 +340,21 @@ func (s *sender) SendGroup(ctx context.Context, groupOpenID string, msg *onebot.
 			if err != nil {
 				return "", "", err
 			}
-			id, newRef, err := s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, "", fi)
+			id, newRef, err := s.sendGroupMedia(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, "", fi, kb)
 			if err != nil {
 				return "", "", err
 			}
 			ref = ""
 			lastID, lastRef = id, newRef
 		case onebot.PartMarkdown:
-			id, newRef, err := s.sendGroupMarkdown(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Markdown, p.Keyboard)
+			id, newRef, err := s.sendGroupMarkdown(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Markdown, kb)
 			if err != nil {
 				return "", "", err
 			}
 			ref = ""
 			lastID, lastRef = id, newRef
 		case onebot.PartCard:
-			id, newRef, err := s.sendGroupCard(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Card)
+			id, newRef, err := s.sendGroupCard(ctx, groupOpenID, msg.MsgID, msg.EventID, ref, p.Card, kb)
 			if err != nil {
 				return "", "", err
 			}
@@ -403,17 +417,10 @@ func (s *sender) uploadC2CMediaChunked(ctx context.Context, userOpenID string, f
 }
 
 // sendC2CText 发送单聊文本消息，返回 QQ 消息 id
-func (s *sender) sendC2CText(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, content string) (string, string, error) {
-	m := &dto.MessageToCreate{
-		Content:          content,
-		MsgType:          dto.TextMsg,
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		IsWakeup:         isWakeup,
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+func (s *sender) sendC2CText(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, content string, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.TextMsg, msgID, eventID, refMsgID, kb)
+	m.Content = content
+	m.IsWakeup = isWakeup
 	resp, err := s.api.PostC2CMessage(ctx, userOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -509,18 +516,11 @@ func (s *sender) sweepStreamSeq() {
 }
 
 // sendC2CMedia 用已上传的 file_info 发送单聊富媒体（图片等）消息
-func (s *sender) sendC2CMedia(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, content string, fileInfo []byte) (string, string, error) {
-	m := &dto.MessageToCreate{
-		Content:          content,
-		MsgType:          dto.RichMediaMsg,
-		Media:            &dto.MediaInfo{FileInfo: fileInfo},
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		IsWakeup:         isWakeup,
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+func (s *sender) sendC2CMedia(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, content string, fileInfo []byte, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.RichMediaMsg, msgID, eventID, refMsgID, kb)
+	m.Content = content
+	m.Media = &dto.MediaInfo{FileInfo: fileInfo}
+	m.IsWakeup = isWakeup
 	resp, err := s.api.PostC2CMessage(ctx, userOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -535,17 +535,9 @@ func (s *sender) sendC2CMarkdown(ctx context.Context, userOpenID, msgID, eventID
 	if md != nil {
 		md.ForceVerifyImageResource = true
 	}
-	m := &dto.MessageToCreate{
-		MsgType:          dto.MarkdownMsg,
-		Markdown:         md,
-		Keyboard:         kb,
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		IsWakeup:         isWakeup,
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+	m := s.newMsg(dto.MarkdownMsg, msgID, eventID, refMsgID, kb)
+	m.Markdown = md
+	m.IsWakeup = isWakeup
 	resp, err := s.api.PostC2CMessage(ctx, userOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -555,17 +547,10 @@ func (s *sender) sendC2CMarkdown(ctx context.Context, userOpenID, msgID, eventID
 }
 
 // sendC2CCard 发送单聊图文卡片消息（msg_type=8），只填 card，不带 content/markdown。
-func (s *sender) sendC2CCard(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, card *dto.MessageCard) (string, string, error) {
-	m := &dto.MessageToCreate{
-		MsgType:          dto.CardMsg,
-		Card:             card,
-		MsgID:            msgID,
-		EventID:          eventID,
-		MessageReference: msgReference(refMsgID),
-		IsWakeup:         isWakeup,
-		MsgSeq:           s.seqFor(seqKey(msgID, eventID)),
-		Timestamp:        time.Now().Unix(),
-	}
+func (s *sender) sendC2CCard(ctx context.Context, userOpenID, msgID, eventID, refMsgID string, isWakeup bool, card *dto.MessageCard, kb *keyboard.MessageKeyboard) (string, string, error) {
+	m := s.newMsg(dto.CardMsg, msgID, eventID, refMsgID, kb)
+	m.Card = card
+	m.IsWakeup = isWakeup
 	resp, err := s.api.PostC2CMessage(ctx, userOpenID, m)
 	if err != nil {
 		return "", "", err
@@ -593,6 +578,9 @@ func (s *sender) SendC2C(ctx context.Context, userOpenID string, msg *onebot.Out
 				filelog.Warnf("[qq] 流式消息仅支持文本/markdown，已忽略富媒体/卡片段")
 			}
 		}
+		if msg.Keyboard != nil {
+			filelog.Warnf("[qq] 流式消息接口不支持 keyboard，已忽略 keyboard 段")
+		}
 		content := b.String()
 		if md.Len() > 0 && msg.Stream.ContentType == "" {
 			msg.Stream.ContentType = "markdown"
@@ -608,17 +596,19 @@ func (s *sender) SendC2C(ctx context.Context, userOpenID string, msg *onebot.Out
 			return "", "", err
 		}
 		// content 可空：空串经 omitempty 省略，避免纯图片下方出现空白文本气泡
-		return s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, msg.RefMsgID, msg.IsWakeup, text, fi)
+		return s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, msg.RefMsgID, msg.IsWakeup, text, fi, msg.Keyboard)
 	}
 	var lastID, lastRef string
 	ref := msg.RefMsgID // 仅首条已发消息带引用，发出后清空
-	for _, p := range msg.Parts {
+	last := lastSendable(msg.Parts)
+	for i, p := range msg.Parts {
+		kb := partKeyboard(msg, i, last)
 		switch p.Kind {
 		case onebot.PartText:
 			if p.Text == "" {
 				continue
 			}
-			id, newRef, err := s.sendC2CText(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Text)
+			id, newRef, err := s.sendC2CText(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Text, kb)
 			if err != nil {
 				return "", "", err
 			}
@@ -629,7 +619,7 @@ func (s *sender) SendC2C(ctx context.Context, userOpenID string, msg *onebot.Out
 			if err != nil {
 				return "", "", err
 			}
-			id, newRef, err := s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, "", fi)
+			id, newRef, err := s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, "", fi, kb)
 			if err != nil {
 				return "", "", err
 			}
@@ -640,21 +630,21 @@ func (s *sender) SendC2C(ctx context.Context, userOpenID string, msg *onebot.Out
 			if err != nil {
 				return "", "", err
 			}
-			id, newRef, err := s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, "", fi)
+			id, newRef, err := s.sendC2CMedia(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, "", fi, kb)
 			if err != nil {
 				return "", "", err
 			}
 			ref = ""
 			lastID, lastRef = id, newRef
 		case onebot.PartMarkdown:
-			id, newRef, err := s.sendC2CMarkdown(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Markdown, p.Keyboard)
+			id, newRef, err := s.sendC2CMarkdown(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Markdown, kb)
 			if err != nil {
 				return "", "", err
 			}
 			ref = ""
 			lastID, lastRef = id, newRef
 		case onebot.PartCard:
-			id, newRef, err := s.sendC2CCard(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Card)
+			id, newRef, err := s.sendC2CCard(ctx, userOpenID, msg.MsgID, msg.EventID, ref, msg.IsWakeup, p.Card, kb)
 			if err != nil {
 				return "", "", err
 			}
